@@ -13,6 +13,8 @@ struct BasePlacement {
 };
 class Chessboard {
   public:
+    // Terrain-only experiments have no base placements.
+    Chessboard(int columns, int rows, std::vector<int> terrain);
     Chessboard(int columns, int rows, std::vector<int> terrain, std::array<BasePlacement, 2> bases);
     static Chessboard parse(std::istream &map, std::istream &bases);
     static Chessboard load(const std::filesystem::path &map, const std::filesystem::path &bases);
@@ -25,14 +27,14 @@ class Chessboard {
     int terrain(Cell cell) const;
     int baseAt(Cell cell) const;
     bool walkable(Cell cell) const;
-    int distanceToBase(Cell cell, Team team) const;
+    double distanceToBase(Cell cell, Team team) const;
     std::vector<Cell> neighbors(Cell cell) const;
     std::vector<Cell> around(Cell cell, int range) const;
-    const std::array<BasePlacement, 2> &placements() const { return bases_; }
+    const std::array<BasePlacement, 2> &placements() const { return bases_.value(); }
 
   private:
     int columns_, rows_;
     std::vector<int> terrain_, baseIndex_;
-    std::array<BasePlacement, 2> bases_;
+    std::optional<std::array<BasePlacement, 2>> bases_;
 };
 } // namespace skirmish

@@ -1,7 +1,11 @@
 #include "attackBehavior.h"
+#include "battleMovement.h"
+#include "combat.h"
+#include "discGeometry.h"
 #include "frameClock.h"
 #include "model.h"
 #include "pathfinding.h"
+#include "steering.h"
 #include <algorithm>
 #include <cmath>
 #include <functional>
@@ -46,6 +50,69 @@ Resolution resolve(const Chessboard &board, const BattleState &state,
     std::mt19937 random(seed);
     std::uint64_t draws = 0;
     return resolveTurn(board, state, actions, random, draws);
+}
+int damageTo(const Resolution &result, EntityRef target) {
+    int damage = 0;
+    for (const auto &hit : result.damage)
+        if (hit.target == target)
+            damage += hit.amount;
+    return damage;
+}
+void exercisePassage(bool narrow, bool clearGate = false) {
+    constexpr int width = 16, height = 9;
+    std::vector<int> terrain(width * height, 0);
+    if (narrow)
+        for (int x = 3; x <= 9; ++x)
+            for (int y : {3, 5})
+                terrain[y * width + x] = 1;
+    Chessboard board(width, height, terrain,
+                     {{{Team::Red, {1, 4}, {3, 4}}, {Team::Blue, {11, 4}, {9, 4}}}});
+    auto options = quiet();
+    options.baseAttacks = clearGate;
+    Model model(board, options);
+    const auto bow = model.deploy(UnitKind::Archer, Team::Red, {8, 4});
+    const auto foot = model.deploy(UnitKind::Infantry, Team::Red, {6, 4});
+    model.start();
+    bool waiting = false, resumed = false, sidestep = false, attacked = false;
+    for (int tick = 0; tick < 260 && model.state().units.count(foot); ++tick) {
+        model.step();
+        const auto &state = model.state();
+        if (!state.units.count(foot))
+            break;
+        const auto &walker = state.units.at(foot);
+        sidestep |= std::abs(walker.worldPosition.y - 4.0) > 0.4;
+        if (state.units.count(bow)) {
+            const auto &blocker = state.units.at(bow);
+            check(combatDistance(blocker.worldPosition, {8, 4}) < 1e-10,
+                  "Stationary attacker forced to yield");
+            const Point start = walker.previousPosition - blocker.previousPosition;
+            const Point end = walker.worldPosition - blocker.worldPosition;
+            check(pointSegment2({}, start, end) >= 4 * SoldierRadius * SoldierRadius - 1e-10,
+                  "Infantry crossed a live body");
+            if (narrow) {
+                check(walker.worldPosition.x < 8, "Infantry squeezed through a closed passage");
+                const bool stopped =
+                    walker.preferred.x > 0 && dot(walker.velocity, walker.velocity) < 1e-10;
+                waiting |= stopped;
+                if (!clearGate && tick >= 160)
+                    check(stopped,
+                          "Blocked infantry oscillated while the archer held its position");
+            }
+        } else if (waiting && walker.worldPosition.x > 8.1)
+            resumed = true;
+        if (walker.nextAttack > state.tick && walker.worldPosition.x >= 9 - 1e-8) {
+            attacked = true;
+            break;
+        }
+    }
+    if (narrow && !clearGate)
+        check(waiting && !attacked && model.state().bases[1].hp < model.state().bases[1].maxHP,
+              "Archer should keep firing while infantry waits");
+    else if (clearGate)
+        check(waiting && resumed && attacked,
+              "Blocked infantry must wait, pass the fallen archer and attack");
+    else
+        check(sidestep && attacked, "Infantry failed to pass a stationary archer on open ground");
 }
 } // namespace
 int main(int argc, char **argv) {
@@ -125,13 +192,38 @@ int main(int argc, char **argv) {
              check(!findNextStep(board, state, unit, [&](Cell p) { return p == Cell{0, 6}; }),
                    "Wall is unreachable");
          }},
+        {"open ground permits a detour around a firing archer", [] { exercisePassage(false); }},
+        {"a firing archer can hold a closed gate", [] { exercisePassage(true); }},
+        {"a closed gate clears when its archer dies", [] { exercisePassage(true, true); }},
+        {"deployment checks adjacent bodies and terrain checks swept corners",
+         [] {
+             auto board = arena();
+             BattleState state(board);
+             auto body = SoldierFactory::create(1, UnitKind::Infantry, Team::Red, {4, 3});
+             body.worldPosition = {4.49, 3};
+             state.units.emplace(body.id, body);
+             check(!canDeploy(board, state, {5, 3}), "Adjacent body's circle overlaps spawn");
+             state.units.at(body.id).worldPosition.x = 4.25;
+             check(canDeploy(board, state, {5, 3}), "Birth blocked after body cleared the spawn");
+             std::vector<int> terrain(board.size());
+             terrain[board.index({5, 3})] = 1;
+             Chessboard wall(12, 8, terrain, board.placements());
+             check(!clearsTerrain(wall, {4, 3}, {5, 4}, SoldierRadius),
+                   "Diagonal swept through a wall corner");
+             check(clearsTerrain(wall, {4, 3}, {4, 4}, SoldierRadius),
+                   "Open space alongside wall rejected");
+         }},
         {"initial vision is computed",
          [] {
              Model model(arena(), quiet());
              const auto &b = model.board();
-             check(model.vision().visible(1, b.index({1, 1})), "Initial own base vision");
-             check(!model.vision().visible(1, b.index({10, 6})), "No uninitialized enemy vision");
-             check(model.vision().visible(0, b.index({10, 6})), "Merged team visions");
+             const int red = b.index({1, 1}), blue = b.index({10, 6});
+             check(model.vision().visible(1, red) && !model.vision().visible(1, blue),
+                   "Red view must show only its own base at deployment");
+             check(model.vision().visible(2, blue) && !model.vision().visible(2, red),
+                   "Blue view must show only its own base at deployment");
+             check(model.vision().visible(0, red) && model.vision().visible(0, blue),
+                   "Combined view must show both bases at deployment");
          }},
         {"longer waiting wins cell conflict",
          [] {
@@ -196,11 +288,10 @@ int main(int argc, char **argv) {
              state.occupancy[model.board().index({4, 4})] = 0;
              state.units.at(ally).position = {5, 3};
              state.occupancy[model.board().index({5, 3})] = ally;
-             check(resolve(model.board(), state, {shot}).unitDamage.empty(),
+             check(resolve(model.board(), state, {shot}).damage.empty(),
                    "Reused cell must not redirect shot");
              shot.target = EntityRef::unit(ally);
-             check(resolve(model.board(), state, {shot}).unitDamage.empty(),
-                   "Friendly fire rejected");
+             check(resolve(model.board(), state, {shot}).damage.empty(), "Friendly fire rejected");
          }},
         {"attacks revalidate range and cooldown",
          [] {
@@ -210,11 +301,11 @@ int main(int argc, char **argv) {
              auto state = model.state();
              state.tick = 1;
              check(resolve(model.board(), state, {attack(a, {4, 3}, EntityRef::unit(b))})
-                       .unitDamage.empty(),
+                       .damage.empty(),
                    "Out-of-range target");
              state.tick = 0;
              check(resolve(model.board(), state, {attack(a, {4, 3}, EntityRef::base(Team::Blue))})
-                           .baseDamage[1] == 0,
+                       .attacks.empty(),
                    "Cooldown check");
          }},
         {"simultaneous lethal shots both apply",
@@ -239,7 +330,7 @@ int main(int argc, char **argv) {
                  resolve(model.board(), state,
                          {attack(a, {4, 3}, EntityRef::unit(b)),
                           attack(ally, {5, 4}, EntityRef::unit(b)), move(b, {5, 3}, {6, 3})});
-             check(result.unitDamage.at(b) == 30, "Concurrent hits must accumulate");
+             check(damageTo(result, EntityRef::unit(b)) == 30, "Concurrent hits must accumulate");
              check(result.moves.size() == 1 && result.moves[0].unit == b,
                    "Moving target keeps its identity");
          }},
@@ -263,12 +354,16 @@ int main(int argc, char **argv) {
              const auto id = model.deploy(UnitKind::Infantry, Team::Red, {8, 6});
              model.start();
              model.step();
-             check(model.state().units.at(id).hp == 30, "Base damage is 50");
+             check(model.state().units.at(id).hp == 80, "Base damage waits for impact");
+             check(model.state().bases[1].nextAttack == 61, "Cooldown begins at firing");
              for (int i = 0; i < 59; ++i)
                  model.step();
              check(model.state().units.at(id).hp == 30, "No unthrottled base attacks");
              model.step();
-             check(!model.state().units.count(id), "Second attack after 60 ticks");
+             check(model.state().units.at(id).hp == 30, "Second shot also waits for impact");
+             for (int i = 0; i < 30; ++i)
+                 model.step();
+             check(!model.state().units.count(id), "Second base bolt deals another 50 damage");
          }},
         {"siege guns keep building-only policy",
          [] {

@@ -1,4 +1,5 @@
 #pragma once
+#include "funnelLab.h"
 #include "simulationTypes.h"
 
 namespace skirmish {
@@ -8,6 +9,15 @@ struct UnitStats {
 struct Motion {
     Cell from{}, to{};
     Tick begin = 0, end = 0;
+};
+struct TrafficPassage {
+    EntityRef target;
+    UnitId helper = 0; // Zero when the requester can get through alone.
+    Point parking{};
+    std::vector<Point> path;
+    std::size_t next = 0;
+    Tick expires = 0;
+    bool parked = false;
 };
 struct Soldier {
     UnitId id = 0;
@@ -19,7 +29,28 @@ struct Soldier {
     Tick nextMove = 1, nextAttack = 1, waitingTicks = 0;
     Motion motion{};
     std::optional<EntityRef> target;
+    // In battle, position is the cell containing the world-space centre.
+    Point previousPosition{}, worldPosition{};
+    Point preferred{}, velocity{};
+    std::optional<Cell> waypoint{};
+    Cell routeTargetCell{};
+    struct Navigation {
+        RoutePath route;
+        ChannelTraversal channel;
+        std::size_t next = 1, gate = 0;
+        Tick retry = 0, progressTick = 0, plannedAt = 0;
+        double progressRemaining = 0;
+        bool pulled = false, avoiding = false, firingClaim = false;
+        Tick firingRetry = 0;
+        unsigned stable = 0;
+        const char *reason = "spawn";
+        const char *status = "ready";
+    } nav{};
+    std::optional<TrafficPassage> passage{};
+    unsigned slowTicks = 0;
+    Tick passageRetry = 0;
 };
+Point motionPosition(const Soldier &unit, Tick tick);
 class SoldierFactory {
   public:
     static UnitStats stats(UnitKind kind);

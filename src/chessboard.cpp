@@ -1,4 +1,5 @@
 #include "chessboard.h"
+#include "attackRange.h"
 #include <algorithm>
 #include <cstdlib>
 #include <fstream>
@@ -31,10 +32,9 @@ int Chessboard::baseAt(Cell p) const {
 bool Chessboard::walkable(Cell p) const {
     return contains(p) && terrain(p) == 0 && baseAt(p) == -1;
 }
-int Chessboard::distanceToBase(Cell p, Team team) const {
-    const auto center = bases_.at(teamIndex(team)).center;
-    return std::max(
-        {0, std::abs(p.x - center.x) - BaseRadius, std::abs(p.y - center.y) - BaseRadius});
+double Chessboard::distanceToBase(Cell p, Team team) const {
+    const auto center = placements().at(teamIndex(team)).center;
+    return AttackRange{cellPoint(center), 0, BaseRadius}.distanceToTarget(cellPoint(p));
 }
 std::vector<Cell> Chessboard::neighbors(Cell p) const {
     std::vector<Cell> result;
@@ -51,17 +51,21 @@ std::vector<Cell> Chessboard::around(Cell p, int range) const {
             result.push_back({x, y});
     return result;
 }
-Chessboard::Chessboard(int columns, int rows, std::vector<int> terrain,
-                       std::array<BasePlacement, 2> bases)
-    : columns_(columns), rows_(rows), terrain_(std::move(terrain)), bases_(bases) {
+Chessboard::Chessboard(int columns, int rows, std::vector<int> terrain)
+    : columns_(columns), rows_(rows), terrain_(std::move(terrain)) {
     if (columns <= 0 || rows <= 0 || columns > 1080 || rows > 1080 ||
         static_cast<std::size_t>(columns) * rows != terrain_.size() || terrain_.size() > 1000000)
         throw std::invalid_argument("Invalid battlefield dimensions");
     if (std::any_of(terrain_.begin(), terrain_.end(), [](int t) { return t < 0 || t > 9; }))
         throw std::invalid_argument("Invalid terrain type");
     baseIndex_.assign(size(), -1);
+}
+Chessboard::Chessboard(int columns, int rows, std::vector<int> terrain,
+                       std::array<BasePlacement, 2> bases)
+    : Chessboard(columns, rows, std::move(terrain)) {
+    bases_ = bases;
     for (int i = 0; i < 2; ++i) {
-        const auto &base = bases_[i];
+        const auto &base = bases[i];
         if (teamIndex(base.team) != i || !contains(base.center) || base.center.x < BaseRadius ||
             base.center.y < BaseRadius || base.center.x + BaseRadius >= columns ||
             base.center.y + BaseRadius >= rows)
@@ -73,10 +77,10 @@ Chessboard::Chessboard(int columns, int rows, std::vector<int> terrain,
             baseIndex_[k] = i;
         }
     }
-    for (const auto &base : bases_)
+    for (const auto &base : bases)
         if (!walkable(base.spawn))
             throw std::invalid_argument("Invalid spawn cell");
-    if (bases_[0].spawn == bases_[1].spawn)
+    if (bases[0].spawn == bases[1].spawn)
         throw std::invalid_argument("Bases must have distinct spawn cells");
 }
 Chessboard Chessboard::parse(std::istream &map, std::istream &bases) {

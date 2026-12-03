@@ -4,11 +4,36 @@
 #include <iostream>
 
 namespace skirmish {
-void Controller::run(bool smokeTest, const std::filesystem::path &screenshot) {
+void Controller::run(bool smokeTest, const std::filesystem::path &screenshot, int smokeTicks,
+                     Tick seekYieldLimit, bool pauseAfterFirstTick) {
+    const Model initial = model_;
+    if (seekYieldLimit && model_.anyAngle()) {
+        model_.start();
+        UnitId requester = 0;
+        while (!requester && model_.state().tick < seekYieldLimit && model_.step()) {
+            for (const auto &[id, u] : model_.state().units)
+                if (u.passage && u.passage->helper) {
+                    requester = id;
+                    break;
+                }
+        }
+        if (requester) {
+            model_.togglePause();
+            view_.followSoldier(requester);
+        } else
+            model_ = initial;
+    }
+    if (pauseAfterFirstTick && model_.state().status == MatchStatus::Ready) {
+        model_.start();
+        model_.step();
+        model_.togglePause();
+    }
     view_.render(model_, vision_);
     if (smokeTest) {
+        if (model_.state().status == MatchStatus::Paused)
+            model_.togglePause();
         model_.start();
-        for (int i = 0; i < 120 && !finished(model_.state().status); ++i)
+        for (int i = 0; i < smokeTicks && !finished(model_.state().status); ++i)
             model_.step();
         model_.togglePause();
         view_.render(model_, vision_, 0, screenshot);
@@ -30,6 +55,40 @@ void Controller::run(bool smokeTest, const std::filesystem::path &screenshot) {
                 quit = true;
                 return;
             }
+            if (e.type == SDL_KEYDOWN && !e.key.repeat && e.key.keysym.sym == SDLK_v)
+                view_.toggleVelocities();
+            if (e.type == SDL_KEYDOWN && !e.key.repeat) {
+                const auto key = e.key.keysym.sym;
+                if (key == SDLK_m)
+                    view_.toggleInspection();
+                if (key == SDLK_TAB) {
+                    const bool anyAngle = !model_.anyAngle();
+                    const auto status = model_.state().status;
+                    model_ = initial;
+                    model_.setNavigationBeforeStart(anyAngle);
+                    if (status != MatchStatus::Ready)
+                        model_.start();
+                    if (status == MatchStatus::Paused)
+                        model_.togglePause();
+                    view_.clearSelection();
+                    ended.reset();
+                    timer.reset();
+                    resetClock = true;
+                }
+                if (key == SDLK_SPACE) {
+                    if (model_.state().status == MatchStatus::Ready)
+                        model_.start();
+                    else
+                        model_.togglePause();
+                    resetClock = true;
+                }
+                if (key == SDLK_n && model_.state().status == MatchStatus::Paused) {
+                    model_.togglePause();
+                    model_.step();
+                    model_.togglePause();
+                    resetClock = true;
+                }
+            }
             if (e.type == SDL_MOUSEBUTTONDOWN) {
                 switch (view_.buttonAt(e.button)) {
                 case 0:
@@ -50,6 +109,7 @@ void Controller::run(bool smokeTest, const std::filesystem::path &screenshot) {
                     vision_ = (vision_ + 1) % 3;
                     break;
                 default:
+                    view_.selectSoldier(model_, vision_, e.button);
                     break;
                 }
             }

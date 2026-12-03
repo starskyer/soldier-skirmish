@@ -4,6 +4,10 @@
 
 游戏原版完成于 **2024 年 1 月**。游戏代码及七张兵种、基地 PNG 图片均为项目原创内容，尚未选定开源许可证。
 
+## GEOS
+
+正式对局通过 GEOS 的 C API 生成约束德劳内三角网格。便携包动态链接 MSYS2 的 GEOS，并在 `licenses/geos/` 附带上游许可证。[GEOS 源码与许可证](https://github.com/libgeos/geos)
+
 ## Noto Sans
 
 `assets/font/NotoSans.ttf` 是 `NotoSans[wdth,wght].ttf` 的未修改副本，整理时于 2026-11-04 从 Google Fonts 仓库获取：
@@ -24,5 +28,7 @@ SDL2、SDL2_image 和 SDL2_ttf 是外部构建及运行依赖，本仓库未内�
 - [SDL2](https://github.com/libsdl-org/SDL)。
 - [SDL2_image](https://github.com/libsdl-org/SDL_image)。
 - [SDL2_ttf](https://github.com/libsdl-org/SDL_ttf)。
+
+Windows 便携包使用 MSYS2 UCRT64 依赖。打包工具按实际收集的 DLL 查询所属软件包，将上游许可证原文复制到包内 `licenses/`，并在 `BUILD-INFO.json` 中列出软件包版本、DLL 与许可证路径。字体许可另保留在 `assets/font/OFL.txt`。这些文件随发行包分发，不向源码仓库提交 SDK 或二进制依赖。
 
 本声明不授予超出各上游许可证范围的权利。

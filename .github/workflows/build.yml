@@ -1,11 +1,13 @@
-name: Build and startup checks
+name: Build, test and package
 on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
 jobs:
   linux:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - run: sudo apt-get update && sudo apt-get install -y cmake ninja-build g++ libsdl2-dev libsdl2-image-dev libsdl2-ttf-dev
+      - run: sudo apt-get update && sudo apt-get install -y cmake ninja-build g++ libgeos-dev libsdl2-dev libsdl2-image-dev libsdl2-ttf-dev
       - run: python3 tools/audit_project.py
       - run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug
       - run: cmake --build build
@@ -17,12 +19,16 @@ jobs:
       UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
     steps:
       - uses: actions/checkout@v4
-      - run: sudo apt-get update && sudo apt-get install -y cmake ninja-build g++
+      - run: sudo apt-get update && sudo apt-get install -y cmake ninja-build g++ libgeos-dev
       - run: cmake -S . -B build-sanitize -G Ninja -DCMAKE_BUILD_TYPE=Debug -DSKIRMISH_BUILD_GAME=OFF -DSKIRMISH_SANITIZERS=ON
       - run: cmake --build build-sanitize
       - run: ctest --test-dir build-sanitize --output-on-failure
   windows:
     runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        configuration: [Debug, Release]
     defaults:
       run:
         shell: msys2 {0}
@@ -32,13 +38,53 @@ jobs:
         with:
           msystem: UCRT64
           update: true
+          path-type: inherit
           install: >-
             mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-geos
             mingw-w64-ucrt-x86_64-cmake
             mingw-w64-ucrt-x86_64-ninja
             mingw-w64-ucrt-x86_64-SDL2
             mingw-w64-ucrt-x86_64-SDL2_image
             mingw-w64-ucrt-x86_64-SDL2_ttf
-      - run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug
+            mingw-w64-ucrt-x86_64-python
+      - run: cmake -S . -B build -G Ninja -DCMAKE_CXX_COMPILER=g++ -DCMAKE_BUILD_TYPE=${{ matrix.configuration }}
       - run: cmake --build build
       - run: ctest --test-dir build --output-on-failure
+      - name: Package and verify extracted portable ZIP
+        if: matrix.configuration == 'Release'
+        run: |
+          args=()
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            args+=(--tag "$GITHUB_REF_NAME")
+          fi
+          python tools/package_windows.py --build-dir build "${args[@]}"
+      - uses: actions/upload-artifact@v4
+        if: matrix.configuration == 'Release'
+        with:
+          name: windows-x64-portable
+          path: |
+            dist/*.zip
+            dist/*.sha256
+          if-no-files-found: error
+          retention-days: 30
+  release:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: [linux, sanitizers, windows]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-x64-portable
+          path: dist
+      - name: Create reviewable release draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: >-
+          gh release create "$RELEASE_TAG" dist/*.zip dist/*.sha256
+          --verify-tag --draft --title "Soldier Skirmish $RELEASE_TAG"
+          --notes-file docs/RELEASE_NOTES.md

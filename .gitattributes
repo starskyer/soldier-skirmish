@@ -3,5 +3,9 @@
 *.h text eol=lf
 *.txt text eol=lf
 *.md text eol=lf
+*.json text eol=lf
+*.yml text eol=lf
+*.py text eol=lf
+*.ps1 text eol=lf
 *.png binary
 *.ttf binary

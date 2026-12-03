@@ -1,6 +1,13 @@
 #include "model.h"
 #include "attackBehavior.h"
+#include "battleMovement.h"
+#include "battleTraffic.h"
+#include "combat.h"
+#include "discGeometry.h"
+#include "steering.h"
 #include <algorithm>
+#include <cmath>
+#include <cstring>
 #include <iomanip>
 #include <limits>
 #include <set>
@@ -27,15 +34,17 @@ const char *statusName(MatchStatus status) {
     throw std::invalid_argument("Unknown match status");
 }
 Model::Model(Chessboard board, SimulationOptions options)
-    : board_(std::move(board)), options_(options), state_(board_), vision_(board_),
-      spawnRandom_(options.seed), conflictRandom_(options.seed ^ 0x9e3779b9u) {
+    : board_(std::move(board)), options_(options),
+      mesh_(options.anyAngle ? buildNavigationMesh(board_) : std::vector<MeshTriangle>{}),
+      state_(board_), vision_(board_), spawnRandom_(options.seed),
+      conflictRandom_(options.seed ^ 0x9e3779b9u) {
     if (!options.spawnPeriod)
         throw std::invalid_argument("Spawn period must be positive");
-    vision_.refresh(board_, state_);
+    vision_.refresh(state_);
     assertInvariants();
 }
 UnitId Model::insert(UnitKind kind, Team team, Cell position, int hp) {
-    if (!board_.walkable(position) || state_.occupancy.at(board_.index(position)))
+    if (!canDeploy(board_, state_, position))
         throw std::invalid_argument("Deployment cell is occupied");
     if (nextId_ == std::numeric_limits<UnitId>::max())
         throw std::overflow_error("Unit IDs exhausted");
@@ -44,7 +53,9 @@ UnitId Model::insert(UnitKind kind, Team team, Cell position, int hp) {
     unit.nextMove = state_.tick + 1;
     unit.nextAttack = state_.tick + 1;
     state_.units.emplace(id, unit);
-    state_.occupancy[board_.index(position)] = id;
+    auto &representative = state_.occupancy[board_.index(position)];
+    if (!representative)
+        representative = id;
     ++nextId_;
     return id;
 }
@@ -52,9 +63,17 @@ UnitId Model::deploy(UnitKind kind, Team team, Cell position, int hp) {
     if (state_.status != MatchStatus::Ready)
         throw std::logic_error("Scenario deployment is only allowed before start");
     const auto id = insert(kind, team, position, hp);
-    vision_.refresh(board_, state_);
+    vision_.refresh(state_);
     assertInvariants();
     return id;
+}
+void Model::setNavigationBeforeStart(bool anyAngle) {
+    if (state_.status != MatchStatus::Ready)
+        throw std::logic_error("Change navigation before starting");
+    if (anyAngle != options_.anyAngle) {
+        mesh_ = anyAngle ? buildNavigationMesh(board_) : std::vector<MeshTriangle>{};
+        options_.anyAngle = anyAngle;
+    }
 }
 void Model::start() {
     if (state_.status == MatchStatus::Ready)
@@ -75,40 +94,59 @@ bool Model::step() {
         return false;
     if (state_.tick == std::numeric_limits<Tick>::max())
         throw std::overflow_error("Simulation clock exhausted");
-    // Everything in this turn reads one immutable, owning snapshot.
-    BattleState snapshot = state_;
-    ++snapshot.tick;
+    ++state_.tick;
+    // Plan combat and motion from the same start positions before integrating any body.
     std::vector<Intent> intents;
-    intents.reserve(snapshot.units.size() + 2);
-    for (const auto &entry : snapshot.units)
-        intents.push_back(AttackBehavior::planUnit(board_, snapshot, entry.second));
+    intents.reserve(state_.units.size() + 2);
+    for (const auto &entry : state_.units)
+        intents.push_back(AttackBehavior::combatIntent(state_, entry.second));
     if (options_.baseAttacks)
-        for (const auto &base : snapshot.bases)
-            intents.push_back(AttackBehavior::planBase(snapshot, base));
-    const auto resolved = resolveTurn(board_, snapshot, intents, conflictRandom_, conflictDraws_);
-    state_.tick = snapshot.tick;
+        for (const auto &base : state_.bases)
+            intents.push_back(AttackBehavior::planBase(state_, base));
+    if (options_.anyAngle)
+        coordinateTraffic(board_, state_, intents);
+    const auto resolved = resolveTurn(board_, state_, intents, conflictRandom_, conflictDraws_);
+    advanceBattleMovement(board_, state_, intents, options_.anyAngle ? &mesh_ : nullptr);
     for (const auto &action : intents)
-        if (action.actor.kind == EntityKind::Unit) {
-            auto &unit = state_.units.at(action.actor.id);
-            unit.target = action.target;
-            if (action.waitingForMove)
-                ++unit.waitingTicks;
-            else
-                unit.waitingTicks = 0;
-        }
-    // Damage is accumulated before any removal; valid simultaneous shots survive their actor's
-    // death.
-    for (const auto &hit : resolved.unitDamage) {
+        if (action.actor.kind == EntityKind::Base)
+            state_.bases.at(action.actor.id - 1).target = action.target;
+    // All hits see the same living registry. Neither projectile order nor melee order kills early.
+    auto damage = advanceProjectiles(state_);
+    damage.insert(damage.end(), resolved.damage.begin(), resolved.damage.end());
+    for (const auto &shot : resolved.shots) {
+        if (nextProjectileId_ == std::numeric_limits<std::uint64_t>::max())
+            throw std::overflow_error("Projectile IDs exhausted");
+        state_.projectiles.push_back(
+            {nextProjectileId_++, shot, shot.origin, shot.origin, state_.tick});
+    }
+    std::map<UnitId, std::int64_t> unitDamage;
+    std::array<std::int64_t, 2> baseDamage{};
+    for (const auto &hit : damage) {
+        if (hit.target.kind == EntityKind::Unit)
+            unitDamage[hit.target.id] += hit.amount;
+        else
+            baseDamage.at(hit.target.id - 1) += hit.amount;
+    }
+    for (const auto &hit : resolved.damage) {
+        const auto point = entityPosition(state_, hit.target);
+        const auto &source = state_.units.at(hit.source.id);
+        if (point)
+            state_.impacts.push_back({*point, source.team, state_.tick, false});
+    }
+    for (const auto &hit : unitDamage) {
         auto &unit = state_.units.at(hit.first);
         unit.hp = static_cast<int>(
             std::max<std::int64_t>(0, static_cast<std::int64_t>(unit.hp) - hit.second));
     }
     for (int i = 0; i < 2; ++i)
         state_.bases[i].hp = static_cast<int>(std::max<std::int64_t>(
-            0, static_cast<std::int64_t>(state_.bases[i].hp) - resolved.baseDamage[i]));
+            0, static_cast<std::int64_t>(state_.bases[i].hp) - baseDamage[i]));
     for (auto it = state_.units.begin(); it != state_.units.end();) {
         if (it->second.hp == 0) {
-            state_.occupancy[board_.index(it->second.position)] = 0;
+            const auto &unit = it->second;
+            state_.corpses.emplace(unit.id,
+                                   Corpse{unit.id, unit.team, unit.kind, unit.worldPosition,
+                                          state_.tick, state_.tick + CorpseHoldTicks});
             it = state_.units.erase(it);
         } else
             ++it;
@@ -125,23 +163,12 @@ bool Model::step() {
             }
         }
     }
-    for (const auto &move : resolved.moves)
-        if (state_.units.count(move.unit))
-            state_.occupancy[board_.index(move.from)] = 0;
-    for (const auto &move : resolved.moves) {
-        const auto found = state_.units.find(move.unit);
-        if (found == state_.units.end())
-            continue; // A killed mover never reappears.
-        auto &unit = found->second;
-        if (state_.occupancy[board_.index(move.to)])
-            throw std::logic_error("Resolver produced conflicting moves");
-        const auto duration = movementPeriod(unit.stats.moveSpeed);
-        unit.position = move.to;
-        unit.waitingTicks = 0;
-        unit.motion = {move.from, move.to, state_.tick, state_.tick + duration};
-        unit.nextMove = state_.tick + duration;
-        unit.nextAttack = std::max(unit.nextAttack, state_.tick + duration);
-        state_.occupancy[board_.index(move.to)] = unit.id;
+    // The cell index is a representative for grid inspection. Bodies can share a cell.
+    std::fill(state_.occupancy.begin(), state_.occupancy.end(), 0);
+    for (const auto &[id, unit] : state_.units) {
+        auto &cell = state_.occupancy[board_.index(unit.position)];
+        if (!cell)
+            cell = id;
     }
     const bool redDead = state_.bases[0].hp == 0, blueDead = state_.bases[1].hp == 0;
     if (redDead && blueDead)
@@ -153,7 +180,7 @@ bool Model::step() {
     if (!finished(state_.status) && options_.autoSpawn)
         for (auto &base : state_.bases)
             if (state_.tick >= base.nextSpawn) {
-                if (state_.occupancy[board_.index(base.spawn)] == 0)
+                if (canDeploy(board_, state_, base.spawn))
                     insert(static_cast<UnitKind>(boundedRandom(spawnRandom_, 3, spawnDraws_)),
                            base.team, base.spawn);
                 base.nextSpawn = state_.tick + options_.spawnPeriod;
@@ -164,8 +191,23 @@ bool Model::step() {
             ((target->kind == EntityKind::Unit && !state_.units.count(target->id)) ||
              (target->kind == EntityKind::Base && state_.bases.at(target->id - 1).hp == 0)))
             target.reset();
+        auto &u = entry.second;
+        if (u.nav.firingClaim) {
+            const auto at = target ? entityPosition(state_, *target) : std::nullopt;
+            if (at && !u.nav.route.points.empty()) {
+                const auto range = attackRangeFor(*target, *at, u.stats.attackRange);
+                if (!range.contains(u.worldPosition) && range.contains(u.nav.route.points.back()))
+                    continue;
+            }
+            u.nav.firingClaim = false;
+            u.nav.firingRetry = 0;
+        }
     }
-    vision_.refresh(board_, state_);
+    for (auto &base : state_.bases)
+        if (base.target && (base.hp <= 0 || !state_.units.count(base.target->id)))
+            base.target.reset();
+    pruneCombatEffects(state_);
+    vision_.refresh(state_);
     assertInvariants();
     return true;
 }
@@ -179,13 +221,26 @@ void Model::assertInvariants() const {
             unit.hp > unit.stats.maxHP || !board_.walkable(unit.position))
             throw std::logic_error("Invalid unit state");
         teamIndex(unit.team);
+        if (!std::isfinite(unit.worldPosition.x) || !std::isfinite(unit.worldPosition.y) ||
+            containingCell(unit.worldPosition) != unit.position ||
+            !clearsTerrain(board_, unit.previousPosition, unit.worldPosition, SoldierRadius))
+            throw std::logic_error("Invalid continuous body position");
         auto &cell = expected[board_.index(unit.position)];
-        if (cell)
-            throw std::logic_error("Multiple units in one cell");
-        cell = unit.id;
+        if (!cell)
+            cell = unit.id;
     }
     if (expected != state_.occupancy)
         throw std::logic_error("Unit registry and occupancy disagree");
+    for (const auto &entry : state_.corpses)
+        if (entry.first != entry.second.id || state_.units.count(entry.first) ||
+            !std::isfinite(entry.second.position.x) || !std::isfinite(entry.second.position.y))
+            throw std::logic_error("Invalid death record");
+    std::set<std::uint64_t> projectileIds;
+    for (const auto &p : state_.projectiles)
+        if (!p.id || p.id >= nextProjectileId_ || !projectileIds.insert(p.id).second ||
+            !entityPosition(state_, p.shot.target) || p.shot.damage <= 0 ||
+            !std::isfinite(p.position.x) || !std::isfinite(p.position.y))
+            throw std::logic_error("Invalid projectile state");
     for (const auto &base : state_.bases)
         if (base.hp < 0 || base.hp > base.maxHP)
             throw std::logic_error("Invalid base health");
@@ -207,8 +262,21 @@ std::string Model::fingerprint() const {
             value >>= 8;
         }
     };
+    const auto addPoint = [&](Point point) {
+        std::uint64_t x = 0, y = 0;
+        static_assert(sizeof(x) == sizeof(point.x), "Fingerprint needs 64-bit doubles");
+        std::memcpy(&x, &point.x, sizeof(x));
+        std::memcpy(&y, &point.y, sizeof(y));
+        add(x);
+        add(y);
+    };
+    const auto addEntity = [&](EntityRef ref) {
+        add(static_cast<int>(ref.kind));
+        add(ref.id);
+    };
     add(options_.seed);
     add(options_.autoSpawn);
+    add(options_.anyAngle);
     add(options_.baseAttacks);
     add(options_.spawnPeriod);
     add(board_.columns());
@@ -218,6 +286,7 @@ std::string Model::fingerprint() const {
     add(state_.tick);
     add(static_cast<int>(state_.status));
     add(nextId_);
+    add(nextProjectileId_);
     add(spawnDraws_);
     add(conflictDraws_);
     for (const auto &base : state_.bases) {
@@ -227,6 +296,7 @@ std::string Model::fingerprint() const {
         add(base.hp);
         add(base.nextAttack);
         add(base.nextSpawn);
+        add(base.target ? base.target->id : 0);
     }
     for (const auto &entry : state_.units) {
         const auto &unit = entry.second;
@@ -237,13 +307,80 @@ std::string Model::fingerprint() const {
         add(unit.hp);
         add(unit.nextMove);
         add(unit.nextAttack);
-        add(unit.waitingTicks);
-        add(board_.index(unit.motion.from));
-        add(board_.index(unit.motion.to));
-        add(unit.motion.begin);
-        add(unit.motion.end);
+        addPoint(unit.preferred);
+        addPoint(unit.velocity);
+        add(unit.waypoint.has_value());
+        if (unit.waypoint) {
+            add(board_.index(*unit.waypoint));
+            add(board_.index(unit.routeTargetCell));
+        }
         add(unit.target ? unit.target->id : 0);
         add(unit.target ? static_cast<int>(unit.target->kind) : 0);
+        addPoint(unit.previousPosition);
+        addPoint(unit.worldPosition);
+        if (options_.anyAngle) {
+            const auto &n = unit.nav;
+            add(n.next);
+            add(n.gate);
+            add(n.retry);
+            add(n.progressTick);
+            add(n.stable);
+            add(n.avoiding);
+            add(n.firingClaim);
+            add(n.firingRetry);
+            addPoint({n.progressRemaining, 0});
+            add(n.route.points.size());
+            for (const auto p : n.route.points)
+                addPoint(p);
+            add(n.channel.triangles.size());
+            for (auto id : n.channel.triangles)
+                add(id);
+            add(unit.slowTicks);
+            add(unit.passageRetry);
+            add(unit.passage.has_value());
+            if (unit.passage) {
+                const auto &p = *unit.passage;
+                addEntity(p.target);
+                add(p.helper);
+                addPoint(p.parking);
+                add(p.next);
+                add(p.expires);
+                add(p.parked);
+                add(p.path.size());
+                for (Point v : p.path)
+                    addPoint(v);
+            }
+        }
+    }
+    add(state_.projectiles.size());
+    for (const auto &p : state_.projectiles) {
+        add(p.id);
+        addEntity(p.shot.source);
+        addEntity(p.shot.target);
+        add(static_cast<int>(p.shot.team));
+        add(static_cast<int>(p.shot.kind));
+        addPoint(p.shot.origin);
+        add(p.shot.damage);
+        addPoint(p.previousPosition);
+        addPoint(p.position);
+        add(p.firedAt);
+    }
+    add(state_.corpses.size());
+    for (const auto &entry : state_.corpses) {
+        const auto &c = entry.second;
+        add(c.id);
+        add(static_cast<int>(c.team));
+        add(static_cast<int>(c.kind));
+        addPoint(c.position);
+        add(c.diedAt);
+        add(c.fadeAt);
+    }
+    add(state_.impacts.size());
+    for (const auto &i : state_.impacts) {
+        addPoint(i.position);
+        add(static_cast<int>(i.team));
+        add(i.tick);
+        add(i.corpse);
     }
     std::ostringstream out;
     out << std::hex << std::setfill('0') << std::setw(16) << hash;

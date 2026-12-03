@@ -1,4 +1,5 @@
 #include "turnResolver.h"
+#include "combat.h"
 #include <algorithm>
 #include <cstdlib>
 
@@ -40,8 +41,7 @@ Resolution resolveTurn(const Chessboard &board, const BattleState &state,
             }
             unit = &found->second;
             team = unit->team;
-            if (action.from != unit->position ||
-                state.occupancy.at(board.index(unit->position)) != unit->id) {
+            if (action.from != unit->position) {
                 ++result.rejected;
                 continue;
             }
@@ -58,7 +58,8 @@ Resolution resolveTurn(const Chessboard &board, const BattleState &state,
             }
         }
         if (action.kind == ActionKind::Move) {
-            if (!unit || state.tick < unit->nextMove || !board.walkable(action.destination) ||
+            if (!unit || state.occupancy.at(board.index(unit->position)) != unit->id ||
+                state.tick < unit->nextMove || !board.walkable(action.destination) ||
                 std::abs(unit->position.x - action.destination.x) +
                         std::abs(unit->position.y - action.destination.y) !=
                     1 ||
@@ -82,14 +83,13 @@ Resolution resolveTurn(const Chessboard &board, const BattleState &state,
                 ++result.rejected;
                 continue;
             }
-            const auto position = unit ? unit->position : base->center;
+            const auto position = unit ? unit->worldPosition : cellPoint(base->center);
             damage = unit ? unit->stats.unitDamage : base->damage;
-            if (damage <= 0 || squareDistance(position, found->second.position) >
-                                   (unit ? unit->stats.attackRange : base->range)) {
+            if (damage <= 0 || combatDistance(position, found->second.worldPosition) >
+                                   (unit ? unit->stats.attackRange : base->range) + 1e-9) {
                 ++result.rejected;
                 continue;
             }
-            result.unitDamage[target.id] += damage;
         } else {
             if (!unit || target.id < 1 || target.id > 2) {
                 ++result.rejected;
@@ -98,12 +98,19 @@ Resolution resolveTurn(const Chessboard &board, const BattleState &state,
             const auto &other = state.bases[target.id - 1];
             damage = unit->stats.baseDamage;
             if (other.hp <= 0 || other.team == team || damage <= 0 ||
-                board.distanceToBase(unit->position, other.team) > unit->stats.attackRange) {
+                distanceToBase(unit->worldPosition, other) > unit->stats.attackRange + 1e-9) {
                 ++result.rejected;
                 continue;
             }
-            result.baseDamage[target.id - 1] += damage;
         }
+        if (unit && unit->kind == UnitKind::Infantry)
+            result.damage.push_back({action.actor, target, damage});
+        else
+            result.shots.push_back({action.actor, target, team,
+                                    base ? ProjectileKind::BaseBolt
+                                         : (unit->kind == UnitKind::Archer ? ProjectileKind::Arrow
+                                                                           : ProjectileKind::Shell),
+                                    unit ? unit->worldPosition : cellPoint(base->center), damage});
         result.attacks.push_back(action.actor);
     }
     for (auto &entry : destinations) {

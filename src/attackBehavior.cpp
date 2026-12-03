@@ -1,59 +1,92 @@
 #include "attackBehavior.h"
+#include "combat.h"
 #include "pathfinding.h"
+#include "vision.h"
 #include <limits>
 
 namespace skirmish {
 namespace {
+constexpr double SharedPursuitExtraRange = 1.0;
+
 const Soldier *nearestEnemy(const BattleState &state, const Soldier &actor, int range) {
     const Soldier *selected = nullptr;
-    int best = std::numeric_limits<int>::max();
+    double best = std::numeric_limits<double>::max();
     for (const auto &entry : state.units) {
         const auto &other = entry.second;
-        const int distance = squareDistance(actor.position, other.position);
-        if (other.hp > 0 && other.team != actor.team && distance <= range && distance < best) {
+        if (other.hp <= 0 || other.team == actor.team)
+            continue;
+        const double distance = combatDistance(actor.worldPosition, other.worldPosition);
+        if (distance <= range + 1e-9 && distance < best) {
             selected = &other;
             best = distance;
         }
     }
     return selected;
 }
+const Soldier *currentEnemy(const BattleState &state, const Soldier &actor) {
+    if (!actor.target || actor.target->kind != EntityKind::Unit)
+        return nullptr;
+    const auto found = state.units.find(actor.target->id);
+    if (found == state.units.end() || found->second.team == actor.team || found->second.hp <= 0)
+        return nullptr;
+    return &found->second;
+}
+
+const Soldier *selectEnemy(const BattleState &state, const Soldier &actor) {
+    if (actor.stats.unitDamage <= 0)
+        return nullptr;
+    const auto *current = currentEnemy(state, actor);
+    if (!current)
+        return nearestEnemy(state, actor, actor.stats.visionRange);
+    const double distance = combatDistance(actor.worldPosition, current->worldPosition);
+    if (distance <= actor.stats.attackRange + 1e-9)
+        return current;
+    if (distance > actor.stats.visionRange + 1e-9 &&
+        (distance > actor.stats.visionRange + SharedPursuitExtraRange + 1e-9 ||
+         !teamSeesPoint(state, actor.team, current->worldPosition)))
+        return nearestEnemy(state, actor, actor.stats.visionRange);
+    if (state.tick >= actor.nextAttack) {
+        if (const auto *opportunity = nearestEnemy(state, actor, actor.stats.attackRange))
+            return opportunity;
+    }
+    return current;
+}
 } // namespace
-Intent AttackBehavior::planUnit(const Chessboard &board, const BattleState &state,
-                                const Soldier &unit) {
+Intent AttackBehavior::combatIntent(const BattleState &state, const Soldier &unit) {
     Intent action{EntityRef::unit(unit.id),
                   ActionKind::Wait,
                   unit.position,
                   unit.position,
                   std::nullopt,
                   false};
-    const auto *target =
-        unit.stats.unitDamage > 0 ? nearestEnemy(state, unit, unit.stats.attackRange) : nullptr;
-    if (target) {
-        action.target = EntityRef::unit(target->id);
+    const auto *target = selectEnemy(state, unit);
+    const Team enemy = opponent(unit.team);
+    action.target = target ? EntityRef::unit(target->id) : EntityRef::base(enemy);
+    const double distance = target ? combatDistance(unit.worldPosition, target->worldPosition)
+                                   : distanceToBase(unit.worldPosition, state.bases[teamIndex(enemy)]);
+    if (distance <= unit.stats.attackRange + 1e-9) {
         if (state.tick >= unit.nextAttack)
             action.kind = ActionKind::Attack;
         return action;
     }
-    target =
-        unit.stats.unitDamage > 0 ? nearestEnemy(state, unit, unit.stats.visionRange) : nullptr;
-    const Team enemy = opponent(unit.team);
-    if (target)
-        action.target = EntityRef::unit(target->id);
-    else {
-        action.target = EntityRef::base(enemy);
-        if (board.distanceToBase(unit.position, enemy) <= unit.stats.attackRange) {
-            if (state.tick >= unit.nextAttack)
-                action.kind = ActionKind::Attack;
-            return action;
-        }
-    }
-    if (state.tick < unit.nextMove)
+    action.waitingForMove = state.tick >= unit.nextMove;
+    return action;
+}
+
+// Grid comparison scenes still reserve whole cells and demonstrate deliberate yielding.
+Intent AttackBehavior::planUnit(const Chessboard &board, const BattleState &state,
+                                const Soldier &unit) {
+    auto action = combatIntent(state, unit);
+    if (!action.waitingForMove)
         return action;
+    const auto *target =
+        action.target->kind == EntityKind::Unit ? &state.units.at(action.target->id) : nullptr;
+    const Team enemy = opponent(unit.team);
     const auto next = findNextStep(board, state, unit, [&](Cell p) {
-        return target ? squareDistance(p, target->position) <= unit.stats.attackRange
+        return target ? combatDistance(cellPoint(p), target->worldPosition) <=
+                            unit.stats.attackRange + 1e-9
                       : board.distanceToBase(p, enemy) <= unit.stats.attackRange;
     });
-    action.waitingForMove = true;
     if (next) {
         action.kind = ActionKind::Move;
         action.destination = *next;
@@ -67,16 +100,17 @@ Intent AttackBehavior::planBase(const BattleState &state, const Base &base) {
                   base.center,
                   std::nullopt,
                   false};
-    if (base.hp <= 0 || state.tick < base.nextAttack)
+    if (base.hp <= 0)
         return action;
-    int best = std::numeric_limits<int>::max();
+    double best = std::numeric_limits<double>::max();
     for (const auto &entry : state.units) {
         const auto &unit = entry.second;
-        const int distance = squareDistance(base.center, unit.position);
-        if (unit.hp > 0 && unit.team != base.team && distance <= base.range && distance < best) {
+        const double distance = combatDistance(cellPoint(base.center), unit.worldPosition);
+        if (unit.hp > 0 && unit.team != base.team && distance <= base.range + 1e-9 &&
+            distance < best) {
             best = distance;
             action.target = EntityRef::unit(unit.id);
-            action.kind = ActionKind::Attack;
+            action.kind = state.tick >= base.nextAttack ? ActionKind::Attack : ActionKind::Wait;
         }
     }
     return action;

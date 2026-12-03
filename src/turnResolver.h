@@ -9,8 +9,8 @@ struct Move {
 };
 struct Resolution {
     std::vector<Move> moves;
-    std::map<UnitId, std::int64_t> unitDamage;
-    std::array<std::int64_t, 2> baseDamage{};
+    std::vector<DamageEvent> damage;
+    std::vector<Shot> shots;
     std::vector<EntityRef> attacks;
     std::size_t rejected = 0;
 };

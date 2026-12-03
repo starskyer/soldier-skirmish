@@ -12,16 +12,8 @@ std::string assetPath(const std::string &relative) {
     return (directory / relative).u8string();
 }
 void validateAssets() {
-    const std::array<const char *, 10> files = {"map.txt",
-                                                "base.txt",
-                                                "font/NotoSans.ttf",
-                                                "texture/Infantry1.png",
-                                                "texture/Infantry2.png",
-                                                "texture/Archer1.png",
-                                                "texture/Archer2.png",
-                                                "texture/SiegeGun1.png",
-                                                "texture/SiegeGun2.png",
-                                                "texture/Base.png"};
+    const std::array<const char *, 4> files = {"map.txt", "base.txt", "font/NotoSans.ttf",
+                                               "texture/Base.png"};
     for (const char *file : files)
         if (!std::filesystem::is_regular_file(directory / file) ||
             std::filesystem::file_size(directory / file) == 0)

@@ -3,6 +3,15 @@
 #include <algorithm>
 
 namespace skirmish {
+Point motionPosition(const Soldier &unit, Tick tick) {
+    const auto &motion = unit.motion;
+    if (motion.end <= motion.begin || tick >= motion.end)
+        return cellPoint(unit.position);
+    const double alpha = tick <= motion.begin ? 0.0
+                                              : static_cast<double>(tick - motion.begin) /
+                                                    static_cast<double>(motion.end - motion.begin);
+    return interpolate(cellPoint(motion.from), cellPoint(motion.to), alpha);
+}
 Tick movementPeriod(int speed) {
     if (speed <= 0 || speed > static_cast<int>(TicksPerSecond))
         throw std::invalid_argument("Invalid movement speed");
@@ -26,11 +35,18 @@ Soldier SoldierFactory::create(UnitId id, UnitKind kind, Team team, Cell positio
     const auto value = stats(kind);
     if (id == 0 || hp == 0 || hp < -1 || hp > value.maxHP)
         throw std::invalid_argument("Invalid unit identity/health");
-    return {id,          team,
-            kind,        position,
-            value,       hp < 0 ? value.maxHP : hp,
-            1,           1,
-            0,           {position, position, 0, 0},
-            std::nullopt};
+    return {id,
+            team,
+            kind,
+            position,
+            value,
+            hp < 0 ? value.maxHP : hp,
+            1,
+            1,
+            0,
+            {position, position, 0, 0},
+            std::nullopt,
+            cellPoint(position),
+            cellPoint(position)};
 }
 } // namespace skirmish

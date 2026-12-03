@@ -16,6 +16,19 @@ struct Cell {
     friend bool operator==(Cell a, Cell b) { return a.x == b.x && a.y == b.y; }
     friend bool operator!=(Cell a, Cell b) { return !(a == b); }
 };
+// World coordinates use cell centres: the centre of Cell{x,y} is Point{x,y}.
+struct Point {
+    double x = 0, y = 0;
+    friend Point operator+(Point a, Point b) { return {a.x + b.x, a.y + b.y}; }
+    friend Point operator-(Point a, Point b) { return {a.x - b.x, a.y - b.y}; }
+    friend Point operator*(Point a, double scale) { return {a.x * scale, a.y * scale}; }
+};
+inline Point cellPoint(Cell cell) {
+    return {static_cast<double>(cell.x), static_cast<double>(cell.y)};
+}
+inline Point interpolate(Point from, Point to, double alpha) {
+    return from + (to - from) * alpha;
+}
 enum class Team { Red = 1, Blue = 2 };
 inline int teamIndex(Team team) {
     if (team != Team::Red && team != Team::Blue)
@@ -43,6 +56,7 @@ struct Intent {
     Cell from{}, destination{};
     std::optional<EntityRef> target;
     bool waitingForMove = false;
+    std::optional<Point> trafficAim{};
 };
 enum class MatchStatus { Ready, Running, Paused, RedWon, BlueWon, Draw, Stopped };
 inline bool finished(MatchStatus status) {
