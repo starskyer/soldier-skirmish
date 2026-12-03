@@ -30,6 +30,15 @@ class DrawPrimitives {
             disk(a, width / 2, colour);
             return;
         }
+        if (dx == 0 || dy == 0) {
+            // Give SDL the thickness directly. Reconstructing it from two rounded
+            // vertices can turn a two-pixel stroke into 1.999 pixels before rasterization.
+            const SDL_FRect rect = dx == 0
+                ? SDL_FRect{a.x - width / 2, std::min(a.y, b.y), width, std::abs(dy)}
+                : SDL_FRect{std::min(a.x, b.x), a.y - width / 2, std::abs(dx), width};
+            fillRect(rect, colour);
+            return;
+        }
         const float nx = -dy / length * width / 2, ny = dx / length * width / 2;
         const SDL_Vertex vertices[] = {
             {{a.x + nx, a.y + ny}, colour, {}}, {{a.x - nx, a.y - ny}, colour, {}},
@@ -70,6 +79,19 @@ class DrawPrimitives {
   private:
     SDL_Renderer *renderer_;
     float scale_ = 1;
+    void fillRect(const SDL_FRect &rect, SDL_Color colour) const {
+        SDL_Color previous{};
+        SDL_BlendMode blend;
+        SDL_GetRenderDrawColor(renderer_, &previous.r, &previous.g, &previous.b, &previous.a);
+        SDL_GetRenderDrawBlendMode(renderer_, &blend);
+        SDL_SetRenderDrawColor(renderer_, colour.r, colour.g, colour.b, colour.a);
+        SDL_SetRenderDrawBlendMode(renderer_, SDL_BLENDMODE_BLEND);
+        const int result = SDL_RenderFillRectF(renderer_, &rect);
+        SDL_SetRenderDrawBlendMode(renderer_, blend);
+        SDL_SetRenderDrawColor(renderer_, previous.r, previous.g, previous.b, previous.a);
+        if (result != 0)
+            throw std::runtime_error(std::string("Rectangle drawing failed: ") + SDL_GetError());
+    }
     void draw(const SDL_Vertex *vertices, int count) const {
         if (SDL_RenderGeometry(renderer_, nullptr, vertices, count, nullptr, 0) != 0)
             throw std::runtime_error(std::string("Geometry drawing failed: ") + SDL_GetError());
