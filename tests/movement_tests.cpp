@@ -15,6 +15,16 @@ void check(bool condition, const char *message) {
 double length(Point p) {
     return std::hypot(p.x, p.y);
 }
+void checkParkingPrediction() {
+    // The walker needs 0.053 s to arrive. The crossing traffic reaches its parked body later.
+    const SteeringBody attacker{{0, 0}, {3, 0}, {}, SoldierRadius, 3, AttackRange{{1.16, 0}, 1}};
+    SteeringBody crossing{{.82, -1}, {0, 2}, {0, 2}, SoldierRadius, 3};
+    check(length(steerBodies({attacker, crossing}).front()) < 1e-8,
+          "Drove into a slot that would be occupied after arrival");
+    crossing.position.y = .9;
+    check(steerBodies({attacker, crossing}).front().x > 2.99,
+          "Kept waiting after crossing traffic had cleared");
+}
 void exercise(MovementScene scene) {
     MovementLab lab(scene);
     const auto initial = lab.walkers();
@@ -304,6 +314,7 @@ int main() {
                           RouteMode::Funnel})
             compareRoutes(mode);
         rejoinAfterAvoidance();
+        checkParkingPrediction();
         return 0;
     } catch (const std::exception &e) {
         std::cerr << e.what() << '\n';

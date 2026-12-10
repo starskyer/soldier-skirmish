@@ -134,6 +134,13 @@ RoutePath findFiringApproach(const Chessboard &board, const std::vector<MeshTria
         occupied.push_back(other.worldPosition);
         if (other.team == unit.team && other.target == ref && other.nav.firingClaim)
             occupied.push_back(other.nav.route.points.back());
+        if (other.team == unit.team && other.frontline && ref == EntityRef::unit(other.frontline->enemy)) {
+            const auto &p = *other.frontline;
+            if (p.choice != FrontlineChoice::Wait && !p.rear.empty())
+                occupied.push_back(p.rear.back());
+            if (p.front != unit.id && !p.helper.empty())
+                occupied.push_back(p.helper.back());
+        }
     }
     const auto available = [&](Point p) {
         return std::none_of(occupied.begin(), occupied.end(),

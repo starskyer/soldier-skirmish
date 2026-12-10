@@ -54,15 +54,21 @@ Point chooseVelocity(const SteeringBody &walker, const std::vector<SteeringBody>
         return !terrain ||
                clearsTerrain(*terrain, walker.position, walker.position + v * Dt, walker.radius);
     };
-    if (neighbours.empty() && allowed(preferred))
+    if (neighbours.empty() && !walker.stopInRange && allowed(preferred))
         return preferred;
-    const auto score = [&](Point candidate) {
+    const auto score = [&](Point candidate, double stopAfter = Horizon) {
         double contact = Horizon;
         for (const SteeringBody *other : neighbours) {
-            contact =
-                std::min(contact, firstContact(walker.position - other->position,
-                                               candidate - other->velocity,
-                                               walker.radius + other->radius + SteeringMargin));
+            const Point offset = walker.position - other->position;
+            const Point relative = candidate - other->velocity;
+            const double gap = walker.radius + other->radius + SteeringMargin;
+            double hit = firstContact(offset, relative, gap);
+            if (stopAfter < Horizon && hit >= stopAfter) {
+                // We stop at the firing position; the neighbour keeps its observed velocity.
+                hit = stopAfter + firstContact(offset + relative * stopAfter,
+                                              other->velocity * -1., gap);
+            }
+            contact = std::min(contact, hit);
         }
         const double risk = 1.0 - contact / Horizon;
         const Point deviation = candidate - preferred;
@@ -77,9 +83,24 @@ Point chooseVelocity(const SteeringBody &walker, const std::vector<SteeringBody>
         const Point heading{preferred.x * dir.cosine - preferred.y * dir.sine,
                             preferred.x * dir.sine + preferred.y * dir.cosine};
         for (double fraction : {1.0, 0.65, 0.30}) {
-            const Point candidate = heading * fraction;
+            Point candidate = heading * fraction;
+            double stopAfter = Horizon;
+            if (walker.stopInRange) {
+                const auto entry = walker.stopInRange->firstEntry(
+                    walker.position, walker.position + candidate * Horizon);
+                if (entry) {
+                    const double travel = *entry * Horizon;
+                    const Point stop = walker.position + candidate * travel;
+                    if (!terrain || clearsTerrain(*terrain, walker.position, stop, walker.radius)) {
+                        // The discrete movement step must execute the same trajectory we score.
+                        if (travel < Dt)
+                            candidate = candidate * (travel / Dt);
+                        stopAfter = std::max(travel, Dt);
+                    }
+                }
+            }
             // In a mirror-symmetric encounter both walkers favour their own right.
-            const double cost = score(candidate) + 0.018 * std::max(0.0, -dir.sine);
+            const double cost = score(candidate, stopAfter) + 0.018 * std::max(0.0, -dir.sine);
             if (cost < bestScore && allowed(candidate)) {
                 best = candidate;
                 bestScore = cost;

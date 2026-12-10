@@ -29,6 +29,11 @@ int Chessboard::terrain(Cell p) const {
 int Chessboard::baseAt(Cell p) const {
     return baseIndex_.at(index(p));
 }
+Chessboard Chessboard::withClosedCell(Cell p) const {
+    Chessboard copy = *this;
+    copy.terrain_.at(index(p)) = 1;
+    return copy;
+}
 bool Chessboard::walkable(Cell p) const {
     return contains(p) && terrain(p) == 0 && baseAt(p) == -1;
 }

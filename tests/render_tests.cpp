@@ -59,7 +59,7 @@ void strokeCoverage(int w, int h) {
               "Scaled stroke lost its minimum two-pixel coverage");
     }
 }
-Model projectileScene(std::uint32_t seed) {
+Model projectileScene(std::uint32_t seed, bool withRunner = false) {
     Chessboard board(12, 8, std::vector<int>(96),
                      {{{Team::Red, {1, 1}, {1, 3}}, {Team::Blue, {10, 6}, {10, 4}}}});
     SimulationOptions options;
@@ -69,6 +69,8 @@ Model projectileScene(std::uint32_t seed) {
     Model model(std::move(board), options);
     model.deploy(UnitKind::Archer, Team::Red, {4, 3});
     model.deploy(UnitKind::Archer, Team::Blue, {6, 3});
+    if (withRunner)
+        model.deploy(UnitKind::SiegeGun, Team::Red, {4, 5});
     model.start();
     for (int i = 0; i < 4; ++i)
         model.step();
@@ -111,6 +113,41 @@ void projectileCoverage(View &view, SDL_Window *window, int w, int h,
             coloured += red(pixel(image.get(), x + dx, y + dy));
     check(coloured >= 20, "Arrow collapsed into an indistinct thin line");
     std::cout << "PASS raster and projectile visibility at " << w << 'x' << h << '\n';
+}
+void pausedFrameCoverage(View &view, const std::filesystem::path &directory) {
+    auto model = projectileScene(148, true);
+    const auto path = directory / "pause-frame.png";
+    const auto field = [&](double alpha) {
+        view.render(model, 0, alpha, path);
+        Surface input(IMG_Load(path.u8string().c_str()), SDL_FreeSurface);
+        check(bool(input), "Missing pause capture");
+        Surface frame(SDL_ConvertSurfaceFormat(input.get(), SDL_PIXELFORMAT_RGBA32, 0),
+                      SDL_FreeSurface);
+        check(bool(frame), "Cannot read pause capture");
+        const double scale = std::min(double(frame->w) / WINDOW_WIDTH, double(frame->h) / WINDOW_HEIGHT);
+        const double top = (frame->h - WINDOW_HEIGHT * scale) / 2;
+        const int begin = int(std::ceil(top + BASEBAR_HEIGHT * scale));
+        const int end = int(top + (WINDOW_HEIGHT - MENU_HEIGHT) * scale);
+        std::vector<Uint8> result;
+        for (int y = begin; y < end; ++y) {
+            auto *row = static_cast<Uint8 *>(frame->pixels) + y * frame->pitch;
+            result.insert(result.end(), row, row + frame->w * 4);
+        }
+        return result;
+    };
+    for (int tick = 0; tick < 2; ++tick) {
+        check(!model.state().projectiles.empty(), "Pause scene needs an arrow in flight");
+        const auto &runner = model.state().units.at(3);
+        check(combatDistance(runner.previousPosition, runner.worldPosition) > .001,
+              "Pause scene needs a moving body");
+        const auto current = field(1);
+        check(field(0) != current, "Running frames should interpolate motion");
+        model.togglePause();
+        check(field(0) == current && field(.5) == current, "Paused field differs from the completed tick");
+        model.togglePause();
+        check(model.step(), "Could not advance the pause test one tick");
+    }
+    std::filesystem::remove(path);
 }
 void velocityOverlayCoverage(View &view, const std::filesystem::path &directory) {
     Chessboard board(12, 8, std::vector<int>(96),
@@ -244,6 +281,7 @@ int main(int argc, char **argv) {
                 std::filesystem::remove(directory / ("render-" + std::to_string(size.x) + "x" +
                                                      std::to_string(size.y) + ".png"));
         }
+        pausedFrameCoverage(view, directory);
         velocityOverlayCoverage(view, directory);
         fogCoverage(view, directory);
         if (!keep)

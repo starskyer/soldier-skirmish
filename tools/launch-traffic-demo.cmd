@@ -1,2 +1,2 @@
 @echo off
-start "" "%~dp0soldier-skirmish.exe" --seed 19 --inspect-yield %*
+start "" "%~dp0soldier-skirmish.exe" --nav theta-frontline --seed 19 --inspect-yield %*

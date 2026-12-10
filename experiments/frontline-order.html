@@ -1,0 +1,182 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>窄口后排接战 · Soldier Skirmish</title>
+<style>
+:root{color-scheme:light dark;--background:Canvas;--foreground:CanvasText;--muted-foreground:GrayText;--font-size-base:15px}
+body{max-width:1080px;margin:clamp(12px,3vw,36px) auto;padding:0 14px;font:15px/1.5 system-ui,"Microsoft YaHei",sans-serif}
+h2,h3,p{margin:0} h2{font-size:1.45rem} h3{font-size:1.06rem} button,input,select{font:inherit;accent-color:Highlight}
+button,select{border:1px solid color-mix(in srgb,CanvasText 25%,Canvas);border-radius:5px;background:Canvas;color:CanvasText;padding:.3em .65em}
+button:disabled{opacity:.45}.btn-primary{background:CanvasText;color:Canvas}
+</style></head><body>
+<main id="frontline-order">
+<style>
+#frontline-order{--ally:light-dark(#225ba4,#86baff);--defender:light-dark(#b03932,#ff9582);--guide:light-dark(#007362,#66d6be);--stone:color-mix(in srgb,var(--foreground) 15%,var(--background));--paper:var(--background);display:grid;gap:1em}
+#frontline-order header,#frontline-order .toolbar,#frontline-order .legend,#frontline-order .seekrow{display:flex;gap:.5em 1em;align-items:center;flex-wrap:wrap}
+#frontline-order .legend,#frontline-order .remark{color:var(--muted-foreground)}
+#frontline-order .worlds{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:1em}
+#frontline-order .world{display:grid;align-content:start;gap:.3em;min-width:0}
+#frontline-order .map{width:100%;height:auto;display:block}
+#frontline-order .state{font-weight:500}
+#frontline-order .metrics,#frontline-order output{font-variant-numeric:tabular-nums}
+#frontline-order .seekrow input{flex:1 1 120px;min-width:0}
+#frontline-order .pathkey,#frontline-order .trailkey{display:inline-block;width:1.1em;border-top:2.5px dashed var(--guide);vertical-align:middle}
+#frontline-order .trailkey{border-top:3px solid var(--ally)}
+#frontline-order .filter{display:inline-flex;align-items:center;gap:.5em}
+#frontline-order .go{justify-self:start;align-self:start}
+@media (max-width:520px){#frontline-order .worlds{grid-template-columns:1fr}#frontline-order .world{grid-template-columns:minmax(115px,.95fr) minmax(110px,1fr);column-gap:.75em;align-items:start}#frontline-order .world h3{grid-column:1/-1}#frontline-order .world .map{grid-row:2/7}#frontline-order .world .go{grid-column:2}}
+@media (pointer:coarse){#frontline-order button,#frontline-order select{min-height:44px}}
+</style>
+<header><h2>窄口后排接战</h2><label class="filter form-label">三组守军生命
+<select class="form-select" data-hp><option value="80">80 · 满血</option><option value="45">45 · 受伤</option></select></label></header>
+<p class="remark text-small">三组共用地形、起点与时钟。红方守军原地受击；每个蓝兵出手后锁定移动 1 秒。</p>
+<div class="worlds"></div>
+<div class="legend text-small"><span>△ 步兵 · 1 格射程</span><span>↗ 弓箭手 · 2 格射程</span><span>蓝色双圈为后排</span><span><i class="pathkey"></i> 候选走法</span><span><i class="trailkey"></i> 后排足迹</span></div>
+<div class="toolbar viz-controls">
+<button class="btn btn-primary" type="button" data-play>播放</button><button class="btn" type="button" data-start>回到开场</button>
+<button class="btn" type="button" data-prev>上一拍</button><button class="btn" type="button" data-next>下一拍</button>
+<button class="btn" type="button" data-event>下个关键动作</button>
+<label class="filter form-label">速度 <select data-speed class="form-select"><option value="0.5">0.5×</option><option value="1">1×</option></select></label>
+</div>
+<label class="seekrow form-label">共同时间 <input class="form-range" data-seek type="range" min="0" max="1" value="0"><output data-time></output></label>
+<span data-error role="alert" hidden></span>
+<script src="frontline-replays.js"></script>
+<script>
+(() => {
+  'use strict';
+  const root=document.getElementById('frontline-order'), q=s=>root.querySelector(s);
+  const data=window.frontlineLab;
+  if(!data){const el=q('[data-error]');el.hidden=false;el.textContent='请将 frontline-replays.js 与回放页面放在同一目录。';return;}
+  const ns='http://www.w3.org/2000/svg', hz=60, unit=30, body=data.radius*unit;
+  const pos=(x,y)=>[(x-5.55)*unit,(y-3.85)*unit];
+  const point=(x,y)=>pos(x,y).map(n=>n.toFixed(2)).join(',');
+  const pairs=path=>path.map(p=>point(...p)).join(' ');
+  const guard=pos(...data.guard);
+  const titles=['步兵在前 · 弓箭手在后','弓箭手在前 · 步兵在后','双步兵'];
+  const states=['开场','后排原地射击','后排前往攻击位','已找到让位处 · 前排等移动解锁','前排正在让位','前排已让开 · 后排进位','后排在口外等待','后排走侧路绕后','后排已进入射程','守军倒下 · 通道放行'];
+  const hp=q('[data-hp]'), seek=q('[data-seek]'), play=q('[data-play]'), speed=q('[data-speed]');
+  let tick=0, max=0, runs, marks, playing=false, raf=0, epoch=0, startTick=0;
+  function svg(tag,attrs,parent){
+    const el=document.createElementNS(ns,tag);
+    for(const [name,value] of Object.entries(attrs))el.setAttribute(name,value);
+    if(parent)parent.appendChild(el);return el;
+  }
+  function symbol(parent,archer,rear){
+    const g=svg('g',{},parent);
+    svg('circle',{r:body,fill:'var(--ally)'},g);
+    if(rear)svg('circle',{r:body-2.3,stroke:'var(--paper)','stroke-width':1.5,fill:'none'},g);
+    svg('path',{d:archer?'M-3.4 3.4 3.4 -3.4 M-.7 -3.4 H3.4 V.7':'M0 -4 L3.7 3 H-3.7 Z',fill:'none',stroke:'var(--paper)','stroke-width':1.8,'stroke-linecap':'round','stroke-linejoin':'round'},g);
+    return g;
+  }
+  function makePanel(i){
+    const panel=document.createElement('section');panel.className='world';
+    panel.innerHTML='<h3>'+titles[i]+'</h3><svg class="map" viewBox="0 0 205 188" role="img" aria-label="'+titles[i]+'，蓝兵争取同一窄口的攻击位"></svg>'+
+      '<p class="state"></p><p class="metrics text-small"></p><p class="detail text-small"></p><button class="btn go" type="button"></button>';
+    q('.worlds').appendChild(panel);
+    const map=panel.querySelector('.map');
+    svg('rect',{width:205,height:188,fill:'var(--stone)'},map);
+    data.map.forEach((row,y)=>{
+      for(let x=0;x<row.length;){
+        const first=x,k=row[x++];while(x<row.length&&row[x]===k)x++;
+        if(k!=='.')continue;
+        const top=pos(first-.5,y-.5);
+        svg('rect',{x:top[0],y:top[1],width:unit*(x-first),height:unit,fill:'var(--paper)'},map);
+      }
+    });
+    const laneStyle={fill:'none',stroke:'var(--guide)','stroke-width':2.5,'stroke-dasharray':'4 4'};
+    const route=svg('polyline',laneStyle,map), helper=svg('polyline',laneStyle,map);
+    const slot=svg('circle',{r:body,fill:'none',stroke:'var(--guide)','stroke-dasharray':'3 2','stroke-width':2},map);
+    const trail=svg('polyline',{fill:'none',stroke:'var(--ally)','stroke-width':3.4,'stroke-linejoin':'round','stroke-linecap':'round'},map);
+    const guardMark=svg('g',{transform:'translate('+guard+')'},map);
+    svg('circle',{r:body,fill:'var(--defender)'},guardMark);
+    svg('path',{d:'M-4 -4 H4 V0 Q4 3 0 5 Q-4 3 -4 0Z',fill:'none',stroke:'var(--paper)','stroke-width':1.6},guardMark);
+    svg('rect',{x:-12,y:-16,width:24,height:3,fill:'var(--stone)'},guardMark);
+    const health=svg('rect',{x:-12,y:-16,width:24,height:3,fill:'var(--defender)'},guardMark);
+    const front=symbol(map,i===1,false),rear=symbol(map,i===0,true);
+    const melee=svg('g',{'stroke-linecap':'round',stroke:'var(--ally)','stroke-width':3},map);
+    svg('line',{},melee);svg('line',{},melee);
+    const arrow=svg('path',{d:'M-5 0H4L1 -2.4 M4 0L1 2.4',fill:'none',stroke:'var(--ally)','stroke-width':2.2,'stroke-linecap':'round'},map);
+    const impact=svg('circle',{cx:guard[0],cy:guard[1],r:body+4,fill:'none',stroke:'var(--defender)','stroke-width':2},map);
+    const jump=panel.querySelector('.go');
+    jump.onclick=()=>{const r=runs[i];setTick(i===0?r.rearFirst:i===1?r.shift:r.choice===3?r.death:r.rearFirst);};
+    return {panel,route,helper,slot,trail,guardMark,health,front,rear,arrow,melee,impact,jump};
+  }
+  const panels=titles.map((_,i)=>makePanel(i));
+  function show(el,visible){el.style.display=visible?'':'none';}
+  function updatePanel(p,i){
+    const run=runs[i],frames=run.frames,t=Math.min(tick,frames.length-1),f=frames[t];
+    const xy=(a)=>pos(f[a]/1000,f[a+1]/1000);
+    const drawActor=(el,a)=>el.setAttribute('transform','translate('+xy(a)+')');
+    drawActor(p.front,0);drawActor(p.rear,2);
+    const planned=run.decided>0 && t>=run.decided && t<run.death;
+    p.route.setAttribute('points',planned?pairs(run.route):'');p.route.setAttribute('opacity',run.choice===3?.36:1);
+    p.helper.setAttribute('points',planned?pairs(run.helper):'');
+    show(p.slot,planned && run.helper.length>0);
+    if(run.helper.length)p.slot.setAttribute('transform','translate('+pos(...run.helper.at(-1))+')');
+    const actual=[];
+    for(let k=0;k<=t;k+=3){const a=frames[k];const v=point(a[2]/1000,a[3]/1000);if(actual.at(-1)!==v)actual.push(v);}
+    actual.push(point(f[2]/1000,f[3]/1000));p.trail.setAttribute('points',actual.join(' '));
+    p.guardMark.setAttribute('opacity',f[4]?1:.25);
+    p.health.setAttribute('width',24*f[4]/data.maxHP);
+    show(p.arrow,f[5]>=0);
+    if(f[5]>=0){const a=xy(5);const angle=Math.atan2(guard[1]-a[1],guard[0]-a[0])*180/Math.PI;p.arrow.setAttribute('transform','translate('+a+') rotate('+angle+')');}
+    let flash=-1,hit=-1;
+    for(let k=t;k>=Math.max(1,t-7);k--){
+      if(hit<0&&frames[k][4]<frames[k-1][4])hit=k;
+      if(flash<0&&((i!==1&&frames[k][7])||(i!==0&&frames[k][8])))flash=k;
+    }
+    show(p.impact,hit>=0);if(hit>=0)p.impact.setAttribute('r',body+2+t-hit);
+    show(p.melee,flash>=0);
+    if(flash>=0){
+      for(const [j,line] of Array.from(p.melee.children).entries()){
+        const col=j===0?0:2,attack=frames[flash][j+7]&&(j===0?i!==1:i!==0);
+        show(line,attack);
+        if(attack){
+          const a=pos(frames[flash][col]/1000,frames[flash][col+1]/1000),dx=guard[0]-a[0],dy=guard[1]-a[1];
+          for(const [attr,v] of Object.entries({x1:a[0]+dx*.38,y1:a[1]+dy*.38,x2:a[0]+dx*.85,y2:a[1]+dy*.85}))line.setAttribute(attr,v);
+        }
+      }
+    }
+    let fc=0,rc=0;for(let k=1;k<=t;k++){fc+=frames[k][7];rc+=frames[k][8];}
+    p.panel.querySelector('.state').textContent=states[f[9]];
+    p.panel.querySelector('.metrics').textContent='守军 '+f[4]+' HP · 前排出手 '+fc+' 次 · 后排 '+rc+' 次';
+    let detail;
+    if(i===0)detail='开场相距 1.41 格，后排弓箭手射程 '+data.ranges[1]+' 格。';
+    if(i===1)detail='左侧凹位仍在弓箭手射程内，步兵可以接替它的原位。';
+    if(i===2)detail=t<run.decided?'正面只有一个可用的近战位。':'第 '+run.decided+' 拍估时：等前排清口 '+run.clearIn.toFixed(2)+' 秒，绕到射程内 '+run.flankIn.toFixed(2)+' 秒。';
+    p.panel.querySelector('.detail').textContent=detail;
+    p.jump.textContent=i===0?'看后排第一箭':i===1?'看前排开始让位':run.choice===3?'看等到放行':'看绕后第一击';
+  }
+  function refresh(){
+    panels.forEach(updatePanel);
+    seek.value=tick;q('[data-time]').textContent=(tick/hz).toFixed(2)+' 秒 · 第 '+tick+' 拍';
+    q('[data-prev]').disabled=tick===0;q('[data-next]').disabled=tick===max;
+    q('[data-event]').disabled=!marks.some(t=>t>tick);
+  }
+  function pause(){playing=false;cancelAnimationFrame(raf);play.textContent='播放';}
+  function save(){window.openai?.setWidgetState?.({modelContent:{version:1,hp:Number(hp.value),tick,speed:Number(speed.value)},privateContent:null})?.catch(()=>{});}
+  function setTick(value,remember=true){pause();tick=Math.min(max,Math.max(0,Math.round(value)));refresh();if(remember)save();}
+  function load(value,remember=true){
+    const n=hp.value==='80'?0:3;runs=data.runs.slice(n,n+3);max=Math.max(...runs.map(r=>r.frames.length-1));
+    marks=[...new Set([1,...runs.flatMap(r=>[r.decided,r.shift,r.parked,r.depart,r.rearFirst,r.death])])].filter(n=>n>0).sort((a,b)=>a-b);
+    seek.max=max;setTick(value,remember);
+  }
+  function animate(now){
+    if(!playing)return;
+    const next=Math.min(max,startTick+Math.floor((now-epoch)*hz*Number(speed.value)/1000));
+    if(next!==tick){tick=next;refresh();}
+    if(tick===max){pause();save();}else raf=requestAnimationFrame(animate);
+  }
+  play.onclick=()=>{
+    if(playing){pause();save();return;}
+    if(tick===max)setTick(0,false);
+    playing=true;play.textContent='暂停';startTick=tick;epoch=performance.now();raf=requestAnimationFrame(animate);
+  };
+  q('[data-prev]').onclick=()=>setTick(tick-1);q('[data-next]').onclick=()=>setTick(tick+1);
+  q('[data-start]').onclick=()=>setTick(0);q('[data-event]').onclick=()=>setTick(marks.find(t=>t>tick)??max);
+  hp.onchange=()=>load(tick);speed.onchange=()=>{startTick=tick;epoch=performance.now();save();};
+  seek.oninput=()=>setTick(Number(seek.value),false);seek.onchange=save;
+  function restore(s){hp.value=s?.version===1&&s.hp===45?'45':'80';speed.value=s?.speed===1?'1':'0.5';load(Number.isInteger(s?.tick)?s.tick:2,false);}
+  window.addEventListener('openai:set_globals',e=>{if(e.detail?.globals&&'widgetState'in e.detail.globals)restore(e.detail.globals.widgetState?.modelContent);});
+  restore(window.openai?.widgetState?.modelContent);
+})();
+</script></main></body></html>

@@ -32,7 +32,8 @@ int main(int argc, char **argv) {
             view.toggleInspection();
         skirmish::Controller controller(model, view);
         controller.run(options.smoke, options.screenshot, options.smokeTicks,
-                       options.inspectYield ? options.ticks : 0, options.firingDemo);
+                       options.inspectYield ? options.ticks : 0, options.firingDemo,
+                       options.inspectTick, options.inspectUnit);
         return 0;
     } catch (const std::exception &error) {
         std::cerr << "Soldier Skirmish: " << error.what() << '\n';

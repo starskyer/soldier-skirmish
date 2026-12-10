@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>种子 85 · 攻击位的最后一步</title>
+<style>
+:root{color-scheme:light dark;--font-size-base:15px;--background:Canvas;--foreground:CanvasText;--border:color-mix(in srgb,CanvasText 22%,Canvas);--muted:color-mix(in srgb,CanvasText 9%,Canvas);--muted-foreground:color-mix(in srgb,CanvasText 75%,Canvas);--blue:light-dark(#175ca7,#8abcf8);--red:light-dark(#b23c35,#ff9187);--orange:light-dark(#96560c,#f6b570);--green:light-dark(#087758,#61d8ad)}
+body{max-width:1040px;margin:3vh auto;padding:0 16px;font:15px/1.5 system-ui,sans-serif}
+button,select,input{font:inherit}button,select{padding:.25em .65em} h2,h3,p{margin:0} *{box-sizing:border-box}
+.sr-only{position:absolute;width:1px;height:1px;padding:0;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+</style>
+</head>
+<body>
+<div id="attack-arrival-lab">
+<style>
+#attack-arrival-lab{color:var(--foreground);display:grid;gap:.85em}
+#attack-arrival-lab .top,#attack-arrival-lab .controls,#attack-arrival-lab .seek{display:flex;align-items:center;gap:.55em;flex-wrap:wrap}
+#attack-arrival-lab .top{justify-content:space-between}
+#attack-arrival-lab h2,#attack-arrival-lab h3{font-weight:500}
+#attack-arrival-lab .panels{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:1.1em}
+#attack-arrival-lab article{min-width:0;display:grid;align-content:start;gap:.38em}
+#attack-arrival-lab .board{width:100%;display:block;background:var(--background)}
+#attack-arrival-lab .readout,#attack-arrival-lab output{font-variant-numeric:tabular-nums}
+#attack-arrival-lab .seek input{flex:1;min-width:100px}
+#attack-arrival-lab .board text{fill:var(--foreground);font:500 13px system-ui,sans-serif;paint-order:stroke;stroke:var(--background);stroke-width:3px;stroke-linejoin:round}
+#attack-arrival-lab .readout{display:flex;gap:.65em;flex-wrap:wrap}
+#attack-arrival-lab .meta{color:var(--muted-foreground)}
+@media(max-width:570px){#attack-arrival-lab .panels{grid-template-columns:1fr}}
+</style>
+<div class="top"><h2>种子 85 · 攻击位的最后一步</h2>
+<label>局面 <select class="form-select" data-scene><option value="0">第 3000 拍原局</option><option value="1">受控 · #12 继续横穿</option><option value="2">受控 · #12 就地停下</option></select></label></div>
+<p class="meta" data-context></p>
+<div class="panels">
+<article><h3>A　旧版 · 匀速预测</h3><svg class="board" role="img" aria-label="旧版战场局部回放"></svg><div class="readout"></div></article>
+<article><h3>B　新版 · 入射程后停车</h3><svg class="board" role="img" aria-label="新版战场局部回放"></svg><div class="readout"></div></article>
+</div>
+<div class="meta text-small">虚线为 #19 的受击边界，十字为计划攻击位，淡圈为步兵起点，实线为足迹。</div>
+<div class="seek"><label for="arrival-tick">第 <output data-tick>3000</output> 拍</label><input class="form-range" id="arrival-tick" type="range" min="0" value="0" step="1"></div>
+<div class="controls"><button class="btn btn-primary" data-play type="button">播放</button><button class="btn" data-prev type="button">上一拍</button><button class="btn" data-next type="button">下一拍</button><button class="btn" data-event type="button">下个事件</button>
+<label>速度 <select class="form-select" data-speed><option value=".1">0.1×</option><option value=".25" selected>0.25×</option><option value="1">1×</option></select></label></div>
+<span class="sr-only" data-live aria-live="polite"></span>
+</div>
+<script src="attack-arrival-replays.js"></script>
+<script>
+(() => {
+const root=document.getElementById('attack-arrival-lab'), data=window.attackArrivalReplay;
+const q=s=>root.querySelector(s), panels=[...root.querySelectorAll('article')];
+const seek=q('#arrival-tick'), scenario=q('[data-scene]'), rate=q('[data-speed]'), play=q('[data-play]');
+const ids=[12,16,18,19], ns='http://www.w3.org/2000/svg';
+let scene=0, tick=0, playing=false, last=0, carry=0, animation=0;
+const info=()=>data.scenes[scene];
+const duration=()=>Math.max(...info().runs.map(r=>r.frames.length))-1;
+function mark(svg,name,attrs,text){
+  const el=document.createElementNS(ns,name);
+  for(const [k,v] of Object.entries(attrs))el.setAttribute(k,v);
+  if(text!==undefined)el.textContent=text;
+  svg.append(el);return el;
+}
+function draw(panel,run){
+  const index=Math.min(tick,run.frames.length-1),frame=run.frames[index],abs=info().start+index;
+  const svg=panel.querySelector('svg');svg.replaceChildren();
+  const width=360,height=scene===0?210:290,scale=scene===0?111:65;
+  const x0=scene===0?2.05:1.45,y0=scene===0?4.28:2.48;
+  const x=v=>(v-x0)*scale,y=v=>(v-y0)*scale;
+  const xy=a=>[x(a[0]/10000),y(a[1]/10000)], body=data.radius*scale;
+  svg.setAttribute('viewBox','0 0 '+width+' '+height);
+  for(let row=Math.max(0,Math.floor(y0-.5));row<data.map.length && y(row-.5)<height;row++)
+    for(let col=Math.max(0,Math.floor(x0-.5));col<data.map[row].length&&x(col-.5)<width;col++)
+      mark(svg,'rect',{x:x(col-.5),y:y(row-.5),width:scale,height:scale,fill:data.map[row][col]==='#'?'var(--muted)':'none',stroke:'var(--border)','stroke-width':.7});
+  const [ex,ey]=xy(frame[3]);
+  mark(svg,'circle',{cx:ex,cy:ey,r:data.reach*scale,fill:'none',stroke:'var(--red)','stroke-dasharray':'5 4',opacity:.8});
+  for(let i=0;i<3;i++){
+    const points=[];for(let t=0;t<=index;t++){const p=xy(run.frames[t][i]).map(n=>n.toFixed(2)).join(',');if(points.at(-1)!==p)points.push(p);}
+    mark(svg,'polyline',{points:points.join(' '),fill:'none',stroke:i===0?'var(--orange)':'var(--blue)','stroke-width':2.5,'stroke-dasharray':i===0?'3 2':'none'});
+  }
+  for(let i=0;i<4;i++){
+    const a=frame[i],[cx,cy]=xy(a),color=i===3?'var(--red)':'var(--blue)';
+    mark(svg,'circle',{cx,cy,r:body,fill:'var(--background)',stroke:color,'stroke-width':2,opacity:a[2]?1:.45});
+    mark(svg,'circle',{cx,cy,r:body,fill:color,opacity:a[2] ? .15 : .04});
+    if(i===0 && scene)mark(svg,'circle',{cx,cy,r:body-3,fill:'none',stroke:'var(--orange)','stroke-dasharray':'3 2'});
+    if(a.length>4){
+      const gx=x(a[4]/10000),gy=y(a[5]/10000),r=4;
+      mark(svg,'path',{d:'M'+(gx-r)+' '+gy+'h'+(2*r)+'M'+gx+' '+(gy-r)+'v'+(2*r),fill:'none',stroke:'var(--green)','stroke-width':2.2});
+    }
+    if(i===1||i===2){
+      const [sx,sy]=xy(run.frames[0][i]);
+      mark(svg,'circle',{cx:sx,cy:sy,r:body,fill:'none',stroke:color,opacity:.42,'stroke-dasharray':'2 4'});
+    }
+    if((i===1||i===2)&&tick<=index+4&&run.frames.slice(Math.max(0,tick-4),index+1).some(f=>f[i][3]&2))
+      mark(svg,'line',{x1:cx,y1:cy,x2:ex,y2:ey,stroke:'var(--orange)','stroke-width':3});
+    const tx=Math.max(18,Math.min(width-18,cx)),ty=Math.min(height-4,Math.max(14,cy+(i===3?-body-5:body+13)));
+    mark(svg,'text',{x:tx,y:ty,'text-anchor':'middle'},'#'+ids[i]);
+  }
+  const log=panel.querySelector('.readout'); log.replaceChildren();
+  const badge=txt=>{const el=document.createElement('span');el.textContent=txt;log.append(el);};
+  badge(frame[3][2]?'#19 · '+frame[3][2]+' HP':'#19 · 第 '+abs+' 拍阵亡');
+  for(let i=1;i<=2;i++){
+    const hit=run.hit[i-1];const gap=Math.max(0,Math.hypot(frame[i][0]-frame[3][0],frame[i][1]-frame[3][1])/10000-data.reach);
+    const pass=run.pass[i-1];
+    const state=hit&&abs>=hit?'首击 '+hit:!frame[3][2]?'未命中':frame[i][3]&1?'已入射程':
+        pass&&abs===pass?'#12 正穿过原攻击位':'差 '+gap.toFixed(3)+' 格';
+    badge('#'+ids[i]+' · '+state);
+  }
+}
+function render(){
+  const s=info();panels.forEach((p,i)=>draw(p,s.runs[i]));
+  q('[data-context]').textContent=scene===0?'同一份正式对局快照，双方按原来的 AI 行动。':
+    '同一份已展开站位的快照。#12 '+(scene===1?'继续横穿':'就地停下')+'，#19 和旁观单位待命，两名步兵自主接战。';
+  seek.max=duration();seek.value=tick;q('[data-tick]').textContent=s.start+tick;
+  play.textContent=playing?'暂停':tick===duration()?'重播':'播放';
+  q('[data-prev]').disabled=tick===0;q('[data-next]').disabled=tick===duration();q('[data-event]').disabled=tick===duration();
+}
+function stop(){playing=false;cancelAnimationFrame(animation);}
+function save(){window.openai?.setWidgetState?.({modelContent:{scene,tick:info().start+tick,speed:Number(rate.value)},privateContent:null})?.catch(()=>{});}
+function jump(n){stop();tick=Math.min(duration(),Math.max(0,n));render();save();q('[data-live]').textContent='第 '+(info().start+tick)+' 拍';}
+function advance(now){
+  if(!playing)return;
+  carry+=(now-last)*.06*Number(rate.value);last=now;const n=Math.floor(carry);
+  if(n){carry-=n;tick=Math.min(duration(),tick+n);if(tick===duration()){stop();save();}render();}
+  if(playing)animation=requestAnimationFrame(advance);
+}
+play.onclick=()=>{if(playing){stop();save();}else{if(tick===duration())tick=0;playing=true;last=performance.now();carry=0;animation=requestAnimationFrame(advance);}render();};
+scenario.onchange=()=>{scene=Number(scenario.value);jump(0);};
+rate.onchange=save;seek.oninput=()=>jump(Number(seek.value));q('[data-prev]').onclick=()=>jump(tick-1);q('[data-next]').onclick=()=>jump(tick+1);
+q('[data-event]').onclick=()=>{const s=info();const marks=s.runs.flatMap(r=>[...r.pass,...r.entry,...r.hit,s.start+r.frames.length-1]);jump(Math.min(...marks.filter(n=>n>s.start+tick))-s.start);};
+function restore(saved){
+  const v=saved?.modelContent??saved;
+  if(!v||![0,1,2].includes(v.scene)||!Number.isFinite(v.tick))return;
+  stop();scene=v.scene;scenario.value=scene;tick=Math.max(0,Math.min(duration(),Math.trunc(v.tick)-info().start));
+  if([.1,.25,1].includes(v.speed))rate.value=String(v.speed).replace(/^0\./,'.');
+}
+restore(window.openai?.widgetState);render();
+window.addEventListener('openai:set_globals',e=>{restore(e.detail?.globals?.widgetState);render();});
+})();
+</script>
+</body>
+</html>

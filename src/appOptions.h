@@ -12,6 +12,8 @@ struct AppOptions {
     bool firingDemo = false;
     bool inspect = false;
     bool inspectYield = false;
+    Tick inspectTick = 0;
+    UnitId inspectUnit = 0;
     bool seedProvided = false;
     bool help = false, check = false, smoke = false, headless = false, requireFinished = false;
 };

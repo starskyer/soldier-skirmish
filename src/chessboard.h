@@ -27,6 +27,7 @@ class Chessboard {
     int terrain(Cell cell) const;
     int baseAt(Cell cell) const;
     bool walkable(Cell cell) const;
+    Chessboard withClosedCell(Cell cell) const;
     double distanceToBase(Cell cell, Team team) const;
     std::vector<Cell> neighbors(Cell cell) const;
     std::vector<Cell> around(Cell cell, int range) const;

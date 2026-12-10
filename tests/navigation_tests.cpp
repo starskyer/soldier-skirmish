@@ -100,6 +100,7 @@ void checkSiegeCornerRecovery(const Chessboard &board) {
 void checkTraffic(const Chessboard &board) {
     SimulationOptions options;
     options.seed = 19;
+    options.revisedEngagement = false; // Replay the complete yield shown in Traffic Demo.cmd.
     Model model(board, options);
     model.start();
     UnitId requester = 0, helper = 0;
@@ -227,6 +228,35 @@ void checkMovingFiringTarget() {
           "Archer did not stop when the target stepped into range");
 }
 
+void checkStalledArcher(const Chessboard &board) {
+    SimulationOptions options;
+    options.seed = 148;
+    options.revisedEngagement = false;
+    options.attackArrivalAfter = 18000; // Keep both arms on identical movement rules.
+    Model old(board, options);
+    old.start();
+    while (old.state().tick < 1682)
+        check(old.step(), "Seed 148 ended before the blocked archer encounter");
+    const auto archer = EntityRef::unit(2), infantry = EntityRef::unit(9), gun = EntityRef::unit(11);
+    check(old.state().units.at(2).target == infantry, "Archer did not reach its recorded pursuit");
+    Model revised = old;
+    revised.setRevisedEngagement(true);
+    Tick switched = 0;
+    bool fired = false;
+    while (old.state().tick < 1800) {
+        check(old.step() && revised.step(), "Seed 148 ended during pursuit comparison");
+        check(old.state().units.at(2).target == infantry, "Reference archer dropped the infantry");
+        const auto &s = revised.state();
+        if (s.units.at(2).target == gun && !switched)
+            switched = s.tick;
+        for (const auto &p : s.projectiles)
+            if (p.firedAt == s.tick && p.shot.source == archer && p.shot.target == gun)
+                fired = true;
+    }
+    check(switched >= 1682 + TicksPerSecond && fired,
+          "Blocked archer must give its current target time, then reach and shoot the visible gun");
+}
+
 void checkPursuit() {
     const auto demo = makeFiringDemo();
     BattleState state(demo.board());
@@ -272,6 +302,17 @@ void checkPursuit() {
     check(decide().target == targetA, "Shared pursuit excluded its circular boundary");
     a.worldPosition.x += .001;
     check(decide().target == base, "Friendly sight bypassed the pursuit limit");
+    actor.frontline.emplace();
+    actor.frontline->choice = FrontlineChoice::Flank;
+    actor.frontline->enemy = a.id;
+    check(decide().target == targetA, "Flanker abandoned a target still visible to its ally");
+    scout.hp = 0;
+    check(decide().target == base, "Flanker tracked a target that left team sight");
+    scout.hp = 1;
+    add(5, Team::Blue, {7, 5});
+    check(decide().target == EntityRef::unit(5), "Flank overrode a ready attack in range");
+    state.units.erase(5);
+    actor.frontline.reset();
     a.worldPosition = {9.009, 5};
     scout.hp = 0;
     check(decide().target == base, "Dead observer kept contributing sight");
@@ -362,6 +403,105 @@ void checkSingleFiringPosition() {
     check(rear.nav.firingClaim && rear.worldPosition.x > 6,
           "Freed firing position was never reclaimed");
 }
+void checkCorridorDecisions() {
+    constexpr int width = 25, height = 13;
+    std::vector<int> terrain(width * height, 1);
+    auto open = [&](int x0, int y0, int x1, int y1) {
+        for (int y = y0; y <= y1; ++y)
+            for (int x = x0; x <= x1; ++x)
+                terrain[y * width + x] = 0;
+    };
+    open(1, 1, 3, 5);
+    open(1, 6, 23, 6);
+    open(3, 5, 7, 7);
+    open(17, 5, 23, 7);
+    open(5, 7, 5, 10);
+    open(5, 10, 19, 10);
+    open(19, 7, 19, 10);
+    Chessboard board(width, height, std::move(terrain),
+                     {{{Team::Red, {2, 2}, {2, 4}}, {Team::Blue, {22, 6}, {20, 6}}}});
+    const auto lanes = findNarrowLanes(board);
+    BattleState initial(board);
+    auto gun = SoldierFactory::create(1, UnitKind::SiegeGun, Team::Red, {7, 6});
+    gun.target = EntityRef::base(Team::Blue);
+    gun.nav.route.append(gun.worldPosition, false);
+    gun.nav.route.append({17, 6}, false);
+    initial.units.emplace(1, gun);
+    initial.units.emplace(2, SoldierFactory::create(2, UnitKind::SiegeGun, Team::Blue, {9, 6}));
+    auto decide = [&](BattleState &s) {
+        std::vector<Intent> orders{AttackBehavior::combatIntent(s, s.units.at(1))};
+        chooseCorridorRoutes(board, lanes, s, orders);
+        return orders.front();
+    };
+    initial.tick = 60;
+    auto moving = initial;
+    moving.units.at(2).velocity = {-2, 0};
+    check(!decide(moving).waitingForMove && moving.units.at(1).corridor.waiting,
+          "A short opposing transit should be waited out before the entrance");
+    moving.units.erase(2);
+    moving.tick += TicksPerSecond / 4;
+    check(decide(moving).waitingForMove && !moving.units.at(1).corridor.waiting,
+          "The gun must resume after the blocker disappears");
+
+    auto stopped = initial;
+    stopped.units.at(2).stationaryTicks = TicksPerSecond / 2;
+    decide(stopped);
+    const auto &decision = stopped.units.at(1).corridor;
+    check(decision.detour && !decision.detour->walkable({9, 6}) && board.walkable({9, 6}),
+          "A stalled enemy should divert the gun without changing shared terrain");
+    moving = initial;
+    moving.units.at(2).velocity = {2, 0};
+    check(decide(moving).waitingForMove && !moving.units.at(1).corridor.detour,
+          "A receding unit should not trigger a head-on wait");
+    moving.units.at(2).worldPosition = {15, 6};
+    moving.units.at(2).velocity = {-2, 0};
+    moving.tick += TicksPerSecond;
+    check(decide(moving).waitingForMove && moving.units.at(1).corridor.blocker == 0,
+          "An unseen enemy should not influence the route");
+}
+void checkFrontlineCancellation() {
+    const auto demo = makeFiringDemo();
+    BattleState state(demo.board());
+    const auto add = [&](UnitId id, UnitKind kind, Team team, Cell cell) -> Soldier & {
+        return state.units.emplace(id, SoldierFactory::create(id, kind, team, cell)).first->second;
+    };
+    auto &front = add(1, UnitKind::Archer, Team::Red, {6, 5});
+    auto &rear = add(2, UnitKind::Infantry, Team::Red, {5, 5});
+    auto &enemy = add(3, UnitKind::Infantry, Team::Blue, {7, 5});
+    front.target = rear.target = EntityRef::unit(enemy.id);
+    FrontlinePlan yield;
+    yield.choice = FrontlineChoice::Yield;
+    yield.front = front.id;
+    yield.enemy = enemy.id;
+    yield.targetPosition = enemy.worldPosition;
+    yield.helper = {front.worldPosition, {6, 6}};
+    yield.rear = {rear.worldPosition, {6, 5}};
+    yield.decided = 1;
+    front.nextMove = front.nextAttack = 61;
+    const auto step = [&] {
+        std::vector<Intent> orders;
+        for (const auto &[id, u] : state.units)
+            orders.push_back(AttackBehavior::combatIntent(state, u));
+        coordinateTraffic(demo.board(), state, orders, true);
+        return orders;
+    };
+    state.tick = 2;
+    rear.frontline = yield;
+    const auto locked = step();
+    check(rear.frontline && !locked[0].trafficAim && !locked[1].waitingForMove,
+          "Waiting for the helper's attack cooldown did not hold both units");
+    enemy.worldPosition.y += .4;
+    const auto moved = step();
+    check(!rear.frontline && moved[1].waitingForMove && !moved[0].trafficAim,
+          "Moving target left the rear or helper committed to stale positions");
+    enemy.worldPosition.y -= .4;
+    rear.frontline = yield;
+    auto &newEnemy = add(4, UnitKind::Infantry, Team::Blue, {5, 6});
+    const auto retarget = step();
+    check(!rear.frontline && retarget[1].target == EntityRef::unit(newEnemy.id) &&
+              retarget[1].kind == ActionKind::Attack && !retarget[0].trafficAim,
+          "Request persisted after the rear switched to an immediate attack");
+}
 void checkRejoin(const Chessboard &board) {
     const auto mesh = buildNavigationMesh(board);
     BattleState state(board);
@@ -405,7 +545,10 @@ int main(int argc, char **argv) {
         const auto board = Chessboard::load(dir / "map.txt", dir / "base.txt");
         checkMesh(board);
         checkRangeGeometry();
+        checkCorridorDecisions();
         checkPursuit();
+        checkStalledArcher(board);
+        checkFrontlineCancellation();
         checkRejoin(board);
         checkBattle(board);
         checkSiegeCornerRecovery(board);

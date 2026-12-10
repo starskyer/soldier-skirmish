@@ -1,7 +1,7 @@
 #include "combatDemo.h"
 
 namespace skirmish {
-Model makeCombatDemo(std::uint32_t seed, bool anyAngle) {
+Model makeCombatDemo(std::uint32_t seed, bool anyAngle, bool predictCorridors, bool frontlineCombat) {
     std::vector<int> terrain(20 * 12);
     // Opposing archers can shoot across this wall; movement still has to go around it.
     for (int y = 4; y <= 8; ++y)
@@ -11,6 +11,8 @@ Model makeCombatDemo(std::uint32_t seed, bool anyAngle) {
     SimulationOptions options;
     options.seed = seed;
     options.anyAngle = anyAngle;
+    options.predictCorridors = predictCorridors;
+    options.frontlineCombat = frontlineCombat;
     options.autoSpawn = false;
     Model model(std::move(board), options);
     // The melee hit kills the blue archer while both archers have shots in flight.
@@ -23,12 +25,14 @@ Model makeCombatDemo(std::uint32_t seed, bool anyAngle) {
     model.deploy(UnitKind::SiegeGun, Team::Red, {15, 10});
     return model;
 }
-Model makeFiringDemo(std::uint32_t seed, bool anyAngle) {
+Model makeFiringDemo(std::uint32_t seed, bool anyAngle, bool predictCorridors, bool frontlineCombat) {
     Chessboard board(16, 16, std::vector<int>(16 * 16),
                      {{{Team::Red, {1, 8}, {3, 8}}, {Team::Blue, {13, 8}, {11, 8}}}});
     SimulationOptions options;
     options.seed = seed;
     options.anyAngle = anyAngle;
+    options.predictCorridors = predictCorridors;
+    options.frontlineCombat = frontlineCombat;
     options.autoSpawn = false;
     options.baseAttacks = false;
     Model model(std::move(board), options);

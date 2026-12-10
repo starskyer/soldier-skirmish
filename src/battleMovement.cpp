@@ -62,7 +62,7 @@ bool canDeploy(const Chessboard &board, const BattleState &state, Cell spawn) {
 
 void advanceBattleMovement(const Chessboard &board, BattleState &state,
                            const std::vector<Intent> &intents,
-                           const std::vector<MeshTriangle> *mesh) {
+                           const std::vector<MeshTriangle> *mesh, bool attackArrival) {
     std::vector<SteeringBody> bodies;
     if (mesh)
         refreshFiringClaims(state,intents);
@@ -78,12 +78,31 @@ void advanceBattleMovement(const Chessboard &board, BattleState &state,
                 len > 0 ? delta * std::min<double>(TicksPerSecond, unit.stats.moveSpeed / len)
                         : Point{};
             unit.nav.status = unit.passage ? "passing" : "yielding";
+        } else if (mesh && unit.corridor.waiting) {
+            unit.preferred = {};
+            unit.nav.status = "waiting at corridor";
         } else
-            unit.preferred = mesh ? navigateBattle(board, *mesh, state, unit, action)
+            unit.preferred = mesh ? navigateBattle(unit.corridor.detour ? *unit.corridor.detour : board, *mesh, state, unit, action)
                                   : preferredVelocity(board, state, unit, action);
         unit.target = action.target;
         bodies.push_back({unit.worldPosition, unit.preferred, unit.velocity, SoldierRadius,
                           static_cast<double>(unit.stats.moveSpeed)});
+        if (attackArrival && action.target && dot(unit.preferred, unit.preferred) > 0) {
+            std::optional<Point> stop;
+            if (action.trafficAim && unit.frontline && !unit.frontline->rear.empty() &&
+                unit.frontline->rearNext + 1 == unit.frontline->rear.size() &&
+                combatDistance(*action.trafficAim, unit.frontline->rear.back()) < 1e-8)
+                stop = unit.frontline->rear.back();
+            else if (!action.trafficAim && unit.nav.firingClaim &&
+                     unit.nav.next + 1 == unit.nav.route.points.size())
+                stop = unit.nav.route.points.back();
+            const auto target = entityPosition(state, *action.target);
+            if (stop && target) {
+                const auto range = attackRangeFor(*action.target, *target, unit.stats.attackRange);
+                if (range.contains(*stop) && clearsTerrain(board, unit.worldPosition, *stop, SoldierRadius))
+                    bodies.back().stopInRange = range;
+            }
+        }
     }
     const auto velocities = steerBodies(bodies, &board);
     std::size_t i = 0;

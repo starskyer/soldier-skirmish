@@ -115,7 +115,7 @@ std::vector<DamageEvent> advanceProjectiles(BattleState &state) {
                 length > 1e-12 ? p.position + direction * (travel / length) : p.position;
             const auto hit = p.shot.target.kind == EntityKind::Base
                                  ? segmentSquareEntry(p.position, next, *target, BaseRadius + 0.5)
-                                 : hitCircle(p.position - before, next - *target, 0.2);
+                                 : hitCircle(p.position - before, next - *target, ProjectileUnitHitRadius);
             if (!hit) {
                 p.position = next;
                 return false;

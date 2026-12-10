@@ -41,8 +41,10 @@ const Soldier *selectEnemy(const BattleState &state, const Soldier &actor) {
     const double distance = combatDistance(actor.worldPosition, current->worldPosition);
     if (distance <= actor.stats.attackRange + 1e-9)
         return current;
+    const bool flanking = actor.frontline && actor.frontline->choice == FrontlineChoice::Flank &&
+                          actor.frontline->enemy == current->id;
     if (distance > actor.stats.visionRange + 1e-9 &&
-        (distance > actor.stats.visionRange + SharedPursuitExtraRange + 1e-9 ||
+        ((!flanking && distance > actor.stats.visionRange + SharedPursuitExtraRange + 1e-9) ||
          !teamSeesPoint(state, actor.team, current->worldPosition)))
         return nearestEnemy(state, actor, actor.stats.visionRange);
     if (state.tick >= actor.nextAttack) {

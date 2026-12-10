@@ -5,6 +5,8 @@
 #include "steering.h"
 #include <algorithm>
 #include <cmath>
+#include <iomanip>
+#include <sstream>
 #include <stdexcept>
 
 namespace skirmish {
@@ -186,7 +188,8 @@ void View::render(const Model &model, int vision, double alpha,
                 ch = static_cast<float>(Height - BaseBar - Menu) / board.rows();
     const float rx = static_cast<float>(SoldierRadius) * cw,
                 ry = static_cast<float>(SoldierRadius) * ch;
-    alpha = std::clamp(alpha, 0.0, 1.0);
+    // A paused or completed frame shows exactly the tick used by the inspector and hit tests.
+    alpha = state.status == MatchStatus::Running ? std::clamp(alpha, 0.0, 1.0) : 1.0;
     const DrawPrimitives draw(renderer);
     SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
     const auto screen = [&](Point p) {
@@ -222,6 +225,7 @@ void View::render(const Model &model, int vision, double alpha,
     drawFog(model.vision(), vision, cw, ch, alpha);
     const Soldier *selected = nullptr;
     const Soldier *trafficOwner = nullptr;
+    const Soldier *frontlineOwner = nullptr;
     if (inspect_) {
         const auto it = state.units.find(selected_);
         if (it != state.units.end() && viewerSees(model.vision(), vision, it->second))
@@ -257,8 +261,25 @@ void View::render(const Model &model, int vision, double alpha,
                     trafficOwner = &u;
                     break;
                 }
+            if (selected->frontline)
+                frontlineOwner = selected;
+            else
+                for (const auto &[id, ally] : state.units)
+                    if (ally.frontline && ally.frontline->choice == FrontlineChoice::Yield &&
+                        ally.frontline->front == selected->id && viewerSees(model.vision(), vision, ally)) {
+                        frontlineOwner = &ally;
+                        break;
+                    }
             const auto &n = selected->nav;
-            for (std::size_t i = n.gate; i < n.channel.portals.size(); ++i) {
+            const auto &corridor = selected->corridor;
+            if ((corridor.waiting || corridor.detour) && visiblePoint(cellPoint(corridor.gate))) {
+                const Point gate = cellPoint(corridor.gate);
+                for (auto sign : {-1, 1})
+                    draw.line(screen(gate + Point{-.25, sign * .25}),
+                              screen(gate + Point{.25, -sign * .25}), draw.size(3, 2),
+                              {205, 111, 20, 235});
+            }
+            for (std::size_t i = n.gate; !frontlineOwner && i < n.channel.portals.size(); ++i) {
                 const auto &edge = n.channel.portals[i];
                 draw.line(screen(edge.left), screen(edge.right), draw.size(2, 2),
                           {33, 135, 160, 155});
@@ -277,17 +298,34 @@ void View::render(const Model &model, int vision, double alpha,
                     text("#" + std::to_string(id), static_cast<int>(mark.x + rx + 2),
                          static_cast<int>(mark.y - ry), false, smallFont_.get());
                 }
-                for (std::size_t i = n.next; i < n.route.points.size(); ++i) {
+                for (std::size_t i = n.next; !frontlineOwner && i < n.route.points.size(); ++i) {
                     const Point to = n.route.points[i];
                     draw.line(screen(from), screen(to), draw.size(3, 2), {136, 52, 175, 240});
                     from = to;
                 }
-                if (!n.route.points.empty())
+                if (!frontlineOwner && !n.route.points.empty())
                     draw.ellipse(screen(n.route.points.back()), draw.size(5, 3), draw.size(5, 3),
                                  {136, 52, 175, 255});
             } else if (selected->waypoint)
                 draw.line(screen(from), screen(cellPoint(*selected->waypoint)), draw.size(3, 2),
                           {136, 52, 175, 240});
+        }
+        if (frontlineOwner) {
+            const auto &p = *frontlineOwner->frontline;
+            const auto path = [&](Point from, const std::vector<Point> &route, std::size_t next, SDL_Color colour) {
+                for (auto i = next; i < route.size(); ++i) {
+                    if (visiblePoint(from) && visiblePoint(route[i]))
+                        draw.line(screen(from), screen(route[i]), draw.size(4, 2.5f), colour);
+                    from = route[i];
+                }
+                if (!route.empty() && visiblePoint(route.back()))
+                    draw.ring(screen(route.back()), rx, draw.size(3, 2.5f), colour);
+            };
+            if (p.choice != FrontlineChoice::Wait)
+                path(frontlineOwner->worldPosition, p.rear, p.rearNext, {17, 138, 76, 250});
+            const auto front = state.units.find(p.front);
+            if (front != state.units.end() && viewerSees(model.vision(), vision, front->second))
+                path(front->second.worldPosition, p.helper, p.helperNext, {217, 105, 13, 255});
         }
         if (trafficOwner) {
             const auto &p = *trafficOwner->passage;
@@ -429,7 +467,7 @@ void View::render(const Model &model, int vision, double alpha,
     for (const auto &impact : state.impacts) {
         if (!visiblePoint(impact.position))
             continue;
-        const double age = static_cast<double>(state.tick - impact.tick) + alpha;
+        const double age = std::max(0.0, static_cast<double>(state.tick - impact.tick) - 1.0 + alpha);
         const auto centre = screen(impact.position);
         const float radius = draw.size(cw * static_cast<float>(0.07 + 0.2 * age / ImpactTicks), 4);
         const auto opacity =
@@ -470,14 +508,37 @@ void View::render(const Model &model, int vision, double alpha,
     SDL_SetRenderDrawColor(renderer, 248, 248, 248, 255);
     SDL_Rect menu{0, Height - Menu, Width, Menu};
     SDL_RenderFillRect(renderer, &menu);
-    std::string summary = (model.anyAngle() ? "Theta + funnel" : "BFS") + std::string("   Seed ") +
+    std::string summary = (model.anyAngle() ? (model.predictsCorridors() ? "Theta + ETA" : "Theta static") : "BFS") + std::string("   Seed ") +
                           std::to_string(model.seed());
     if (selected) {
         summary += "   Tick " + std::to_string(state.tick) + "   #" + std::to_string(selected->id);
         if (selected->target)
             summary += (selected->target->kind == EntityKind::Base ? " -> base " : " -> unit ") +
                        std::to_string(selected->target->id);
-        if (trafficOwner) {
+        if (frontlineOwner) {
+            const auto &p = *frontlineOwner->frontline;
+            std::ostringstream info;
+            info << "   ";
+            switch (p.choice) {
+            case FrontlineChoice::Yield: {
+                const auto &front = state.units.at(p.front);
+                info << "#" << frontlineOwner->id << " asks #" << p.front << " to yield | ";
+                info << (p.parked ? "rear entering" : state.tick < front.nextMove ? "attack cooldown" : "stepping aside");
+                break;
+            }
+            case FrontlineChoice::Flank:
+            case FrontlineChoice::Wait:
+                info << (p.choice == FrontlineChoice::Wait ? "WAIT" : "FLANK") << std::fixed << std::setprecision(1);
+                if (std::isfinite(p.clearIn)) info << "  clear " << p.clearIn << "s";
+                if (p.flankIn >= 0) info << "  side " << p.flankIn << "s";
+                else info << "  no side route";
+                break;
+            default:
+                info << "moving to attack position";
+                break;
+            }
+            summary += info.str();
+        } else if (trafficOwner) {
             const auto &p = *trafficOwner->passage;
             const auto helper = state.units.find(p.helper);
             if (helper != state.units.end() && visiblePoint(helper->second.worldPosition)) {
@@ -488,6 +549,17 @@ void View::render(const Model &model, int vision, double alpha,
                                                                   : "stepping aside";
             } else
                 summary += "   local detour";
+        } else if (selected->corridor.detour || selected->corridor.waiting) {
+            const auto &c = selected->corridor;
+            std::ostringstream info;
+            info << std::fixed << std::setprecision(1)
+                 << (c.detour ? "   DETOUR" : "   WAIT") << " @" << c.decided << "   #"
+                 << c.blocker << "   direct " << c.direct << "s + ";
+            if (std::isfinite(c.delay)) info << c.delay << "s";
+            else info << "?";
+            if (std::isfinite(c.side)) info << "   side " << c.side << "s";
+            else info << "   no side route";
+            summary += info.str();
         } else if (model.anyAngle()) {
             const auto &n = selected->nav;
             if (n.firingClaim)

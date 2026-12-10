@@ -3,6 +3,7 @@
 #include "battleMovement.h"
 #include "battleTraffic.h"
 #include "combat.h"
+#include "frontline.h"
 #include "discGeometry.h"
 #include "steering.h"
 #include <algorithm>
@@ -36,6 +37,7 @@ const char *statusName(MatchStatus status) {
 Model::Model(Chessboard board, SimulationOptions options)
     : board_(std::move(board)), options_(options),
       mesh_(options.anyAngle ? buildNavigationMesh(board_) : std::vector<MeshTriangle>{}),
+      lanes_(options.predictCorridors ? findNarrowLanes(board_) : std::vector<NarrowLane>{}),
       state_(board_), vision_(board_), spawnRandom_(options.seed),
       conflictRandom_(options.seed ^ 0x9e3779b9u) {
     if (!options.spawnPeriod)
@@ -89,7 +91,7 @@ void Model::stop() {
     if (!finished(state_.status))
         state_.status = MatchStatus::Stopped;
 }
-bool Model::step() {
+bool Model::step(const ScenarioOrders &scenarioOrders) {
     if (state_.status != MatchStatus::Running)
         return false;
     if (state_.tick == std::numeric_limits<Tick>::max())
@@ -98,15 +100,27 @@ bool Model::step() {
     // Plan combat and motion from the same start positions before integrating any body.
     std::vector<Intent> intents;
     intents.reserve(state_.units.size() + 2);
-    for (const auto &entry : state_.units)
-        intents.push_back(AttackBehavior::combatIntent(state_, entry.second));
+    const bool revised = usesFrontlineCombat() && options_.revisedEngagement;
+    for (auto &[id, unit] : state_.units) {
+        auto order = AttackBehavior::combatIntent(state_, unit);
+        if (revised && unit.kind == UnitKind::Archer)
+            reconsiderArcherPursuit(board_, state_, unit, order);
+        intents.push_back(order);
+    }
     if (options_.baseAttacks)
         for (const auto &base : state_.bases)
             intents.push_back(AttackBehavior::planBase(state_, base));
+    if (scenarioOrders)
+        scenarioOrders(state_, intents);
+    if (options_.anyAngle && !lanes_.empty())
+        chooseCorridorRoutes(board_, lanes_, state_, intents);
     if (options_.anyAngle)
-        coordinateTraffic(board_, state_, intents);
+        coordinateTraffic(board_, state_, intents, usesFrontlineCombat());
     const auto resolved = resolveTurn(board_, state_, intents, conflictRandom_, conflictDraws_);
-    advanceBattleMovement(board_, state_, intents, options_.anyAngle ? &mesh_ : nullptr);
+    const bool attackArrival = options_.attackArrivalAfter
+                                   ? options_.anyAngle && state_.tick > *options_.attackArrivalAfter
+                                   : revised;
+    advanceBattleMovement(board_, state_, intents, options_.anyAngle ? &mesh_ : nullptr, attackArrival);
     for (const auto &action : intents)
         if (action.actor.kind == EntityKind::Base)
             state_.bases.at(action.actor.id - 1).target = action.target;
@@ -192,6 +206,8 @@ bool Model::step() {
              (target->kind == EntityKind::Base && state_.bases.at(target->id - 1).hp == 0)))
             target.reset();
         auto &u = entry.second;
+        if (u.frontline && (!state_.units.count(u.frontline->front) || !state_.units.count(u.frontline->enemy)))
+            u.frontline.reset();
         if (u.nav.firingClaim) {
             const auto at = target ? entityPosition(state_, *target) : std::nullopt;
             if (at && !u.nav.route.points.empty()) {
@@ -277,7 +293,17 @@ std::string Model::fingerprint() const {
     add(options_.seed);
     add(options_.autoSpawn);
     add(options_.anyAngle);
+    if (options_.anyAngle && options_.predictCorridors)
+        add(1); // Keep archived static-Theta and BFS replay fingerprints comparable.
+    if (usesFrontlineCombat())
+        add(1);
+    if (usesFrontlineCombat() && options_.revisedEngagement)
+        add(2);
     add(options_.baseAttacks);
+    if (options_.anyAngle && options_.attackArrivalAfter) {
+        add(1);
+        add(*options_.attackArrivalAfter);
+    }
     add(options_.spawnPeriod);
     add(board_.columns());
     add(board_.rows());
@@ -337,6 +363,47 @@ std::string Model::fingerprint() const {
                 add(id);
             add(unit.slowTicks);
             add(unit.passageRetry);
+            if (options_.predictCorridors) {
+                const auto &c = unit.corridor;
+                add(unit.stationaryTicks);
+                add(c.review);
+                add(c.decided);
+                add(c.blocker);
+                add(c.waiting);
+                add(static_cast<bool>(c.detour));
+                if (c.detour) {
+                    add(board_.index(c.gate));
+                    addPoint(c.lastProgress);
+                }
+            }
+            if (usesFrontlineCombat()) {
+                if (options_.revisedEngagement && unit.kind == UnitKind::Archer) {
+                    add(unit.pursuit.target);
+                    addPoint(unit.pursuit.lastProgress);
+                    add(unit.pursuit.review);
+                }
+                add(unit.frontlineRetry);
+                add(unit.frontline.has_value());
+                if (unit.frontline) {
+                    const auto &p = *unit.frontline;
+                    add(static_cast<int>(p.choice));
+                    add(p.front);
+                    add(p.enemy);
+                    add(p.decided);
+                    add(p.review);
+                    add(p.helperNext);
+                    add(p.rearNext);
+                    add(p.parked);
+                    addPoint(p.targetPosition);
+                    addPoint(p.progressPosition);
+                    addPoint({p.clearIn, p.flankIn});
+                    for (const auto *path : {&p.helper, &p.rear}) {
+                        add(path->size());
+                        for (Point point : *path)
+                            addPoint(point);
+                    }
+                }
+            }
             add(unit.passage.has_value());
             if (unit.passage) {
                 const auto &p = *unit.passage;

@@ -1,6 +1,7 @@
 #pragma once
 #include "funnelLab.h"
 #include "simulationTypes.h"
+#include <memory>
 
 namespace skirmish {
 struct UnitStats {
@@ -17,6 +18,17 @@ struct TrafficPassage {
     std::vector<Point> path;
     std::size_t next = 0;
     Tick expires = 0;
+    bool parked = false;
+};
+enum class FrontlineChoice { Direct, Approach, Yield, Wait, Flank };
+struct FrontlinePlan {
+    FrontlineChoice choice = FrontlineChoice::Direct;
+    std::vector<Point> helper, rear; // The helper parks before the requester starts its route.
+    double clearIn = 0, flankIn = 0; // Seconds at the last wait/flank decision. Negative flank means unreachable.
+    UnitId front = 0, enemy = 0;
+    Point targetPosition{}, progressPosition{};
+    Tick decided = 0, review = 0;
+    std::size_t helperNext = 1, rearNext = 1;
     bool parked = false;
 };
 struct Soldier {
@@ -47,8 +59,25 @@ struct Soldier {
         const char *status = "ready";
     } nav{};
     std::optional<TrafficPassage> passage{};
+    std::optional<FrontlinePlan> frontline{};
+    struct PursuitWatch {
+        UnitId target = 0;
+        Point lastProgress{};
+        Tick review = 0;
+    } pursuit{};
+    Tick frontlineRetry = 0;
     unsigned slowTicks = 0;
+    unsigned stationaryTicks = 0;
     Tick passageRetry = 0;
+    struct CorridorDecision {
+        Tick review = 0, decided = 0;
+        UnitId blocker = 0;
+        bool waiting = false;
+        double direct = 0, side = 0, delay = 0; // Seconds at the last decision.
+        Cell gate{};
+        Point lastProgress{};
+        std::shared_ptr<const Chessboard> detour;
+    } corridor{};
 };
 Point motionPosition(const Soldier &unit, Tick tick);
 class SoldierFactory {

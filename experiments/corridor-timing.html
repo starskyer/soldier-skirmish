@@ -1,0 +1,233 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>窄道会车 · Soldier Skirmish</title>
+<style>
+:root{color-scheme:light dark;--background:Canvas;--foreground:CanvasText;--muted-foreground:GrayText;--border:color-mix(in srgb,CanvasText 18%,Canvas);--font-size-base:15px}
+body{font:15px/1.55 system-ui,"Microsoft YaHei",sans-serif;background:Canvas;color:CanvasText;margin:clamp(12px,3vw,40px) auto;padding:0 14px;max-width:1060px}
+h2,h3,p{margin:0}h2{font-size:1.45rem}h3{font-size:1.05rem}button,input,select{font:inherit;accent-color:light-dark(#196757,#72ddc3)}
+button,select{color:CanvasText;background:Canvas;border:1px solid var(--border);border-radius:6px;padding:.36em .8em}
+button:hover{background:color-mix(in srgb,CanvasText 7%,Canvas)}button:disabled{opacity:.5}
+.btn-primary{background:CanvasText;color:Canvas}.btn-primary:hover{background:color-mix(in srgb,CanvasText 88%,Canvas)}
+</style>
+<main id="choke-timing">
+<style>
+#choke-timing{--blue:light-dark(#215fb0,#87baff);--red:light-dark(#b33c32,#ff9381);--route:light-dark(#07705e,#75dac5);--rock:color-mix(in srgb,var(--foreground) 14%,var(--background));--grid:color-mix(in srgb,var(--foreground) 6%,var(--background));--floor:var(--background);display:grid;gap:1em}
+#choke-timing header,#choke-timing .settings,#choke-timing .playbar,#choke-timing .legend{display:flex;align-items:center;gap:.7em 1.25em;flex-wrap:wrap}
+#choke-timing .worlds{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr));gap:1.2em}
+#choke-timing .world{min-width:0;display:grid;align-content:start;gap:.45em}
+#choke-timing .panelhead{display:flex;align-items:baseline;justify-content:space-between;gap:.4em;flex-wrap:wrap}
+#choke-timing .map{width:100%;height:auto;display:block;border-radius:6px}
+#choke-timing .map text{fill:var(--foreground);font:12px system-ui,"Microsoft YaHei",sans-serif;paint-order:stroke;stroke:var(--floor);stroke-width:3px;stroke-linejoin:round}
+#choke-timing output,#choke-timing .meter,#choke-timing .clock{font-variant-numeric:tabular-nums}
+#choke-timing .meter{display:flex;gap:.6em 1.2em;flex-wrap:wrap}
+#choke-timing .details{color:var(--muted-foreground)}
+#choke-timing .panelhead output{font-weight:500}
+#choke-timing .entry{display:flex;gap:.5em;align-items:center;flex-wrap:wrap}
+#choke-timing .entry input{width:8em;max-width:42%}
+#choke-timing .timebar{flex:1 1 180px;display:flex;align-items:center;gap:.6em}
+#choke-timing .timebar input{flex:1;width:5em}
+#choke-timing .legend span{white-space:nowrap}
+#choke-timing .key{display:inline-block;vertical-align:middle;width:.75em;height:.75em;margin-right:.35em;background:var(--blue)}
+#choke-timing .gun{border-radius:50%;outline:2px solid var(--background);outline-offset:-4px}
+#choke-timing .enemy{background:var(--red)}
+#choke-timing .foot{clip-path:polygon(50% 0,100% 90%,0 90%)}
+#choke-timing .routekey{display:inline-block;width:1.2em;border-top:3px dashed var(--route);vertical-align:middle}
+#choke-timing .trailkey{display:inline-block;width:1.2em;border-top:3px solid var(--blue);vertical-align:middle}
+#choke-timing .timeline{display:grid;gap:.5em}
+#choke-timing .map text{font-size:14px}
+#choke-timing [data-pos]{font-variant-numeric:tabular-nums}
+</style>
+<header><h2>窄道会车</h2><span class="details">正式版与等待估时 · 同步逐拍回放</span></header>
+<div class="settings viz-controls">
+  <label class="entry form-label">红炮入道 <output data-release>3.5 秒</output><input class="form-range" type="range" min="0" max="6" step="0.1" value="3.5" data-entry></label>
+  <label class="form-check"><input type="checkbox" class="form-check-input" data-foot> 两组加入蓝方步兵</label>
+</div>
+<div class="worlds"></div>
+<div class="legend text-small">
+  <span><i class="key gun"></i>蓝炮</span><span><i class="key gun enemy"></i>红炮</span><span><i class="key foot"></i>蓝步兵</span>
+  <span><i class="routekey"></i> 岔口规划</span><span><i class="trailkey"></i> 蓝炮足迹</span><span>箭头为期望速度</span>
+</div>
+<div class="timeline">
+  <div class="playbar viz-controls">
+    <button type="button" class="btn btn-primary" data-play>播放</button>
+    <button type="button" class="btn" data-prev>上一拍</button><button type="button" class="btn" data-next>下一拍</button>
+    <button type="button" class="btn" data-decision>首次决策分歧</button><button type="button" class="btn" data-motion>首次位置分开</button>
+  </div>
+  <label class="timebar form-label">回放 <input class="form-range" type="range" min="0" max="1320" value="0" data-seek><output class="clock"></output></label>
+</div>
+<div data-summary aria-live="polite"></div>
+<script src="corridor-traces.js"></script>
+<script>
+(() => {
+  'use strict';
+  const root = document.getElementById('choke-timing');
+  const get = selector => root.querySelector(selector);
+  const data = window.corridorReplays, hz = 60, ticks = 1321, fields = 24, cell = 15;
+  const entry = get('[data-entry]'), foot = get('[data-foot]'), seek = get('[data-seek]');
+  const playButton = get('[data-play]'), summary = get('[data-summary]');
+  let frames, run, tick = 0, playing = false, generation = 0, frameHandle = 0;
+  const panels = [], navigation = ['沿路线前进','等待通行','局部避让','等待攻击位','重新寻找可走路线','停驻／攻击冷却','正在通过'];
+  const choiceName = ['前往岔口','在岔口等待','走窄道','走下方侧路'];
+  const px = n => (n + .5) * cell;
+  const pt = (x,y) => px(x).toFixed(2) + ',' + px(y).toFixed(2);
+  function terrain(rows) {
+    let svg = '<rect width="405" height="240" fill="var(--rock)"/>';
+    rows.forEach((row,y) => {
+      for (let x = 0; x < row.length;) {
+        const start = x, kind = row[x++];
+        while (x < row.length && row[x] === kind) x++;
+        if (kind === '#') continue;
+        const fill = kind === '.' ? 'var(--floor)' :
+          'color-mix(in srgb,var(--' + (kind === 'B' ? 'blue' : 'red') + ') 22%,var(--floor))';
+        svg += '<rect x="'+start*cell+'" y="'+y*cell+'" width="'+(x-start)*cell+'" height="'+cell+'" fill="'+fill+'"/>';
+      }
+    });
+    return svg + '<g text-anchor="middle"><text x="112" y="43">蓝基地</text><text x="366" y="161">红基地</text><text x="182" y="144">窄道</text><text x="182" y="225">侧路</text></g>';
+  }
+  function makePanel(i, heading) {
+    const panel = document.createElement('section');
+    panel.className = 'world';
+    panel.innerHTML = '<div class="panelhead"><h3>'+heading+'</h3><output data-action></output></div>'+
+      '<svg class="map" viewBox="0 0 405 240" role="img" aria-label="'+heading+'，实心轨迹显示蓝炮已走过的位置">'+
+      terrain(data.terrain) +
+      '<polyline data-plan fill="none" stroke="var(--route)" stroke-width="2" stroke-dasharray="4 3"/>'+
+      '<polyline data-trail fill="none" stroke="var(--blue)" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/>'+
+      '<g data-red><circle r="5.3" fill="var(--red)"/><circle r="2" fill="var(--floor)"/></g>'+
+      '<g data-scout><path d="M0 -5.7 L5.7 4.2 L-5.7 4.2Z" fill="var(--blue)" stroke="var(--floor)" stroke-width="1"/></g>'+
+      '<g data-arrow fill="var(--blue)" stroke="var(--blue)" stroke-linecap="round"><line x1="0" y1="0" stroke-width="2.5"/><polygon stroke="none"/></g>'+
+      '<g data-blue><circle r="5.3" fill="var(--blue)"/><circle r="2" fill="var(--floor)"/></g></svg>'+
+      '<span data-pos></span><span class="details text-small" data-extra></span>';
+    get('.worlds').appendChild(panel);
+    const el = {};
+    for (const key of ['action','plan','trail','red','scout','arrow','blue','pos','extra'])
+      el[key] = panel.querySelector('[data-'+key+']');
+    panels[i] = el;
+  }
+  function pathString(coords) {
+    const pairs = [];
+    for (let i = 0; i+1 < coords.length; i += 2) pairs.push(pt(coords[i],coords[i+1]));
+    return pairs.join(' ');
+  }
+  function putUnit(el,x,y) {
+    el.style.display = x < 0 ? 'none' : '';
+    if (x >= 0) el.setAttribute('transform','translate('+pt(x,y)+')');
+  }
+  function drawPanel(el,side) {
+    const offset = side*12, base = tick*fields+offset;
+    const coord = n => frames[base+n]/1000;
+    const x = coord(0), y = coord(1), choice = frames[base+9], nav = frames[base+8];
+    putUnit(el.blue,x,y); putUnit(el.red,coord(2),coord(3)); putUnit(el.scout,coord(4),coord(5));
+    const trail = [];
+    for (let t = 0; t < tick; t += 4) {
+      const j = t*fields+offset, point = pt(frames[j]/1000,frames[j+1]/1000);
+      if (trail[trail.length-1] !== point) trail.push(point);
+    }
+    trail.push(pt(x,y)); el.trail.setAttribute('points',trail.join(' '));
+    el.plan.setAttribute('points',tick < run.fork ? '' : pathString(side && choice === 3 ? run.side : run.plan));
+    const vx = coord(10), vy = coord(11), length = Math.hypot(vx,vy)*cell*.75;
+    el.arrow.style.display = length < 1 ? 'none' : '';
+    if (length >= 1) {
+      el.arrow.setAttribute('transform','translate('+pt(x,y)+') rotate('+Math.atan2(vy,vx)*180/Math.PI+')');
+      el.arrow.firstElementChild.setAttribute('x2',length-2);
+      el.arrow.lastElementChild.setAttribute('points',length+',0 '+(length-5)+',-3.6 '+(length-5)+',3.6');
+    }
+    const finished = run.ends[side] < ticks-1 && tick >= run.ends[side];
+    const state = finished ? '对局结束' : tick <= 150 ? '等待出发' : navigation[nav];
+    const showChoice = side && tick >= run.fork && !finished;
+    el.action.textContent = showChoice ? choiceName[choice] : state;
+    el.pos.textContent = '蓝炮 ('+x.toFixed(3)+', '+y.toFixed(3)+')'+
+      (showChoice && choice !== 1 ? ' · '+state : '');
+    let extra = coord(2) < 0 ? '红炮已退出战场' : (tick <= Math.round(Number(entry.value)*hz) ? '红炮在入口待命' : '红炮生命 '+frames[base+6]);
+    if (foot.checked) extra += ' · '+(frames[base+7] ? '步兵锁定红炮' : '步兵未锁定红炮');
+    el.extra.textContent = extra;
+  }
+  function draw() {
+    if (!frames) return;
+    panels.forEach(drawPanel);
+    seek.value = tick;
+    get('.clock').textContent = (tick/hz).toFixed(2)+' 秒 · 第 '+tick+' 拍';
+    get('[data-prev]').disabled = tick === 0;
+    get('[data-next]').disabled = tick === ticks-1;
+    const [direct,side,wait] = run.costs;
+    const quote = wait < 0 ? '清空时间未知' : '预计等 '+wait.toFixed(2)+' 秒';
+    summary.textContent = '首次决策分歧 '+(run.decision ? '第 '+run.decision+' 拍' : '无')+
+      ' · 首次位置分开 '+(run.motion ? '第 '+run.motion+' 拍' : '无')+
+      (tick < run.fork ? '' : '。到达岔口时，窄道行驶 '+direct.toFixed(2)+' 秒，'+quote+'；侧路 '+side.toFixed(2)+' 秒。');
+  }
+  function pause() {
+    playing = false;
+    cancelAnimationFrame(frameHandle);
+    playButton.textContent = '播放';
+  }
+  function save() {
+    const host = window.openai;
+    if (host?.setWidgetState) host.setWidgetState({modelContent:{v:2,entry:Number(entry.value),foot:foot.checked,tick},privateContent:null}).catch(()=>{});
+  }
+  function jump(t, record=true) {
+    pause();
+    tick = Math.max(0,Math.min(ticks-1,Math.round(t))); draw();
+    if (record) save();
+  }
+  async function selectCase(savedTick, record) {
+    const serial = ++generation;
+    pause(); frames = null;
+    const sample = Math.round(Number(entry.value)*10);
+    get('[data-release]').textContent = (sample/10).toFixed(1)+' 秒';
+    summary.textContent = '正在读取回放…';
+    try {
+      const selected = data.cases[sample*2+Number(foot.checked)];
+      const bytes = Uint8Array.from(atob(selected.data),c=>c.charCodeAt(0));
+      const raw = new DataView(await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());
+      if (raw.byteLength !== fields*ticks*2) throw new Error('回放长度不符');
+      if (serial !== generation) return;
+      const decoded = new Int16Array(fields*ticks);
+      for (let k = 0; k < fields; k++) {
+        let value = 0;
+        for (let t = 0; t < ticks; t++) {
+          value += raw.getInt16((k*ticks+t)*2,true);
+          decoded[t*fields+k] = value;
+        }
+      }
+      frames = decoded; run = selected;
+      get('[data-decision]').disabled = !run.decision;
+      get('[data-motion]').disabled = !run.motion;
+      jump(Number.isInteger(savedTick) ? savedTick : run.decision || run.fork,record);
+    } catch (err) {
+      if (serial === generation) summary.textContent = '无法读取回放：'+err.message;
+    }
+  }
+  function restore(saved) {
+    const valid = saved?.v === 2 && Number.isFinite(saved.entry) && saved.entry >= 0 && saved.entry <= Number(entry.max);
+    entry.value = valid ? saved.entry : 3.5;
+    foot.checked = valid && saved.foot === true;
+    selectCase(valid ? saved.tick : undefined,false);
+  }
+  if (!data) { summary.textContent = '缺少回放数据，请将 corridor-traces.js 与此页面放在同一目录。'; return; }
+  makePanel(0,'A · 正式版寻路与避让'); makePanel(1,'B · 加入等待估时');
+  entry.addEventListener('input',()=>selectCase(undefined,true));
+  foot.addEventListener('change',()=>selectCase(undefined,true));
+  seek.addEventListener('input',()=>{if (frames) jump(Number(seek.value),false);});
+  seek.addEventListener('change',save);
+  for (const [selector,target] of [['prev',()=>tick-1],['next',()=>tick+1],['decision',()=>run.decision],['motion',()=>run.motion]])
+    get('[data-'+selector+']').onclick = ()=>{ if (frames) jump(target()); };
+  playButton.onclick = ()=>{
+    if (!frames) return;
+    if (playing) { pause(); save(); return; }
+    if (tick >= ticks-1) tick = 0;
+    playing = true; playButton.textContent = '暂停';
+    const start = performance.now(), initial = tick;
+    function animate(now) {
+      if (!playing) return;
+      const next = Math.min(ticks-1,initial+Math.floor((now-start)*hz/1000));
+      if (next !== tick) { tick = next; draw(); }
+      if (tick >= ticks-1) { pause(); save(); } else frameHandle = requestAnimationFrame(animate);
+    }
+    frameHandle = requestAnimationFrame(animate);
+  };
+  window.addEventListener('openai:set_globals',e=>{
+    if (e.detail?.globals && 'widgetState' in e.detail.globals) restore(e.detail.globals.widgetState?.modelContent);
+  });
+  restore(window.openai?.widgetState?.modelContent);
+})();
+</script>
+</main></html>

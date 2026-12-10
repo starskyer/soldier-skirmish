@@ -5,8 +5,15 @@
 
 namespace skirmish {
 void Controller::run(bool smokeTest, const std::filesystem::path &screenshot, int smokeTicks,
-                     Tick seekYieldLimit, bool pauseAfterFirstTick) {
+                     Tick seekYieldLimit, bool pauseAfterFirstTick, Tick inspectTick, UnitId inspectUnit) {
     const Model initial = model_;
+    if (inspectUnit) {
+        model_.start();
+        while (model_.state().tick < inspectTick && model_.state().status == MatchStatus::Running)
+            model_.step();
+        model_.togglePause();
+        view_.followSoldier(inspectUnit);
+    }
     if (seekYieldLimit && model_.anyAngle()) {
         model_.start();
         UnitId requester = 0;
@@ -47,6 +54,7 @@ void Controller::run(bool smokeTest, const std::filesystem::path &screenshot, in
     FixedStepClock timer;
     SDL_Event event{};
     bool pending = false, quit = false;
+    bool showCurrentUntilStep = false;
     while (!quit) {
         const auto frameStart = Clock::now();
         bool resetClock = false;
@@ -123,14 +131,19 @@ void Controller::run(bool smokeTest, const std::filesystem::path &screenshot, in
         if (quit)
             break;
         const auto now = Clock::now();
-        if (resetClock)
+        if (resetClock) {
             previous = now;
+            timer.reset();
+            showCurrentUntilStep = true;
+        }
         const double elapsed = std::chrono::duration<double>(now - previous).count();
         previous = now;
         const int steps = timer.consume(elapsed, model_.state().status == MatchStatus::Running);
         for (int i = 0; i < steps; ++i)
             model_.step();
-        view_.render(model_, vision_, timer.alpha());
+        if (steps > 0)
+            showCurrentUntilStep = false;
+        view_.render(model_, vision_, showCurrentUntilStep ? 1.0 : timer.alpha());
         if (finished(model_.state().status)) {
             if (!ended)
                 ended = Clock::now();

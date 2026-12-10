@@ -1,6 +1,7 @@
 #include "battleTraffic.h"
 #include "combat.h"
 #include "discGeometry.h"
+#include "frontline.h"
 #include "steering.h"
 #include <array>
 #include <queue>
@@ -215,8 +216,14 @@ bool applyPassage(const Chessboard &board, BattleState &state, Soldier &unit,
 }
 } // namespace
 
-void coordinateTraffic(const Chessboard &board, BattleState &state, std::vector<Intent> &intents) {
-    if (std::none_of(state.units.begin(), state.units.end(), [&](const auto &entry) {
+void coordinateTraffic(const Chessboard &board, BattleState &state, std::vector<Intent> &intents, bool frontline) {
+    const bool checkFront = frontline &&
+        (std::any_of(intents.begin(), intents.end(), [](const Intent &a) {
+             return a.waitingForMove && a.target && a.target->kind == EntityKind::Unit;
+         }) || std::any_of(state.units.begin(), state.units.end(), [](const auto &entry) {
+             return entry.second.frontline.has_value();
+         }));
+    if (!checkFront && std::none_of(state.units.begin(), state.units.end(), [&](const auto &entry) {
             const auto &u = entry.second;
             return u.passage || (u.slowTicks >= TicksPerSecond / 4 && state.tick >= u.passageRetry);
         }))
@@ -229,7 +236,7 @@ void coordinateTraffic(const Chessboard &board, BattleState &state, std::vector<
     for (auto &[id, u] : state.units) {
         if (!u.passage)
             continue;
-        if (applyPassage(board, state, u, orders)) {
+        if (applyPassage(u.corridor.detour ? *u.corridor.detour : board, state, u, orders)) {
             busy.insert(id);
             if (u.passage->helper)
                 busy.insert(u.passage->helper);
@@ -239,14 +246,17 @@ void coordinateTraffic(const Chessboard &board, BattleState &state, std::vector<
             u.passageRetry = state.tick + Retry;
         }
     }
+    if (checkFront)
+        coordinateFrontline(board, state, intents, orders, busy);
     for (auto &[id, u] : state.units) {
         const auto &order = *orders.at(id);
         if (busy.count(id) || u.slowTicks < TicksPerSecond / 4 || state.tick < u.passageRetry ||
             !order.waitingForMove || !order.target || !(order.target == u.target))
             continue;
         u.passageRetry = state.tick + Retry;
-        u.passage = propose(board, state, u, orders, busy);
-        if (u.passage && applyPassage(board, state, u, orders)) {
+        const auto &walkable = u.corridor.detour ? *u.corridor.detour : board;
+        u.passage = propose(walkable, state, u, orders, busy);
+        if (u.passage && applyPassage(walkable, state, u, orders)) {
             busy.insert(id);
             if (u.passage->helper)
                 busy.insert(u.passage->helper);

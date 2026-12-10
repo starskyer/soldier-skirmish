@@ -33,14 +33,25 @@ AppOptions parseOptions(int argc, char **argv, std::filesystem::path assets) {
             options.seedProvided = true;
         } else if (arg == "--nav") {
             const auto mode = value();
-            if (mode != "theta" && mode != "bfs")
-                throw std::invalid_argument("Expected --nav theta or bfs");
-            options.simulation.anyAngle = mode == "theta";
-        } else if (arg == "--ticks")
+            if (mode != "theta" && mode != "theta-frontline" && mode != "theta-corridor" && mode != "theta-static" && mode != "bfs")
+                throw std::invalid_argument("Expected --nav theta, theta-frontline, theta-corridor, theta-static or bfs");
+            options.simulation.anyAngle = mode != "bfs";
+            options.simulation.predictCorridors = mode != "theta-static";
+            options.simulation.frontlineCombat = mode != "theta-corridor";
+            options.simulation.revisedEngagement = mode != "theta-frontline";
+        } else if (arg == "--attack-arrival-after")
+            options.simulation.attackArrivalAfter = number(value(), 10000000);
+        else if (arg == "--ticks")
             options.ticks = number(value(), 10000000);
         else if (arg == "--smoke-ticks")
             options.smokeTicks = static_cast<int>(number(value(), 18000));
-        else if (arg == "--inspect-yield") {
+        else if (arg == "--inspect-at") {
+            options.inspectTick = number(value(), 10000000);
+            options.inspectUnit = number(value(), std::numeric_limits<UnitId>::max());
+            if (!options.inspectUnit)
+                throw std::invalid_argument("Unit IDs start at 1");
+            options.inspect = true;
+        } else if (arg == "--inspect-yield") {
             options.inspect = true;
             options.inspectYield = true;
         } else if (arg == "--inspect")
@@ -69,15 +80,22 @@ AppOptions parseOptions(int argc, char **argv, std::filesystem::path assets) {
         throw std::invalid_argument("Choose one execution mode");
     if (options.combatDemo && options.firingDemo)
         throw std::invalid_argument("Choose one demo scenario");
+    if (options.inspectUnit && options.inspectYield)
+        throw std::invalid_argument("Choose one replay starting point");
     if (!options.screenshot.empty() && !options.smoke)
         throw std::invalid_argument("Screenshots require --smoke-test");
     return options;
 }
 Model makeAppModel(const AppOptions &options) {
-    if (options.firingDemo)
-        return makeFiringDemo(options.simulation.seed, options.simulation.anyAngle);
-    if (options.combatDemo)
-        return makeCombatDemo(options.simulation.seed, options.simulation.anyAngle);
+    if (options.firingDemo || options.combatDemo) {
+        const auto scenario = options.firingDemo ? makeFiringDemo : makeCombatDemo;
+        auto model = scenario(options.simulation.seed, options.simulation.anyAngle,
+                              options.simulation.predictCorridors, options.simulation.frontlineCombat);
+        model.setRevisedEngagement(options.simulation.revisedEngagement);
+        if (options.simulation.attackArrivalAfter)
+            model.setAttackArrivalAfter(*options.simulation.attackArrivalAfter);
+        return model;
+    }
     return Model(Chessboard::load(options.assets / "map.txt", options.assets / "base.txt"),
                  options.simulation);
 }
@@ -99,8 +117,10 @@ void printHelp() {
         << "soldier-skirmish [--assets DIR] [--seed N] [--check-assets | --smoke-test | "
            "--headless]\n"
         << "  --ticks N --require-finished   bounded headless simulation\n"
-        << "  --nav theta|bfs                battle navigation (default: theta + radius funnel)\n"
+        << "  --nav theta|theta-frontline|theta-corridor|theta-static|bfs    theta is the current battle AI\n"
         << "  --inspect                     show navigation and follow a soldier at startup\n"
+        << "  --inspect-at TICK ID          seek to a replay tick, select a unit and pause\n"
+        << "  --attack-arrival-after TICK   override activation tick for predicting attack stops\n"
         << "  --inspect-yield               pause at the first friendly yield in a replay\n"
         << "  --seed N                      replay a seed (interactive default: random)\n"
         << "  --screenshot FILE.png         save the smoke-test frame\n"

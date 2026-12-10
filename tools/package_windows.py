@@ -83,7 +83,9 @@ def verify_archive(archive):
         env.pop("SDL_RENDER_DRIVER", None)
         game = game_dir / "soldier-skirmish.exe"
         for args in (("--check-assets",), ("--inspect", "--seed", "42", "--smoke-test"),
-                     ("--inspect-yield", "--seed", "19", "--smoke-test", "--smoke-ticks", "0"),
+                     ("--inspect-yield", "--nav", "theta-frontline", "--seed", "19", "--smoke-test", "--smoke-ticks", "0"),
+                     ("--seed", "148", "--attack-arrival-after", "1682", "--inspect-at", "1730", "2",
+                      "--smoke-test", "--smoke-ticks", "32"),
                      ("--firing-demo", "--smoke-test", "--smoke-ticks", "30"),
                      ("--combat-demo", "--smoke-test", "--smoke-ticks", "10")):
             print(run(game, *args, cwd=work, env=env, timeout=30))
